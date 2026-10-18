@@ -1,7 +1,9 @@
 import io
 import random
 import stat
+import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -113,3 +115,65 @@ def test_rejects_invalid_resource_pack_metadata(
     source.write_bytes(make_map_zip(files))
     with pytest.raises(ValidationError, match=message):
         SafeZipExtractor(settings).validate_resource_pack(source)
+
+
+def test_accepts_obfuscated_resource_pack_headers(
+    tmp_path: Path, settings: Settings
+) -> None:
+    mcmeta = b'{"pack":{"pack_format":84,"min_format":[84,0],"description":"Obfuscated"}}'
+    compressed_mcmeta = zlib.compress(mcmeta)[2:-4]
+    local_header = struct.pack(
+        "<4sHHHHHIIIHH",
+        b"PK\x03\x04",
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    name_bytes = b"pack.mcmeta"
+    cd_offset = len(local_header) + len(compressed_mcmeta)
+    central_header = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02",
+            20,
+            20,
+            0,
+            zipfile.ZIP_DEFLATED,
+            0,
+            0,
+            0x12345678,
+            len(compressed_mcmeta),
+            0xFFFFFF7F,
+            len(name_bytes),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+        + name_bytes
+    )
+    eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,
+        len(central_header),
+        cd_offset,
+        0,
+    )
+    source = tmp_path / "obfuscated-pack.zip"
+    source.write_bytes(local_header + compressed_mcmeta + central_header + eocd)
+
+    assert SafeZipExtractor(settings).validate_resource_pack(source) == 84
+

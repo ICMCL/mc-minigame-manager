@@ -85,3 +85,45 @@ def test_rejects_unstable_paper_by_default(monkeypatch: pytest.MonkeyPatch, tmp_
     manager = ArtifactManager(tmp_path, user_agent="test/1.0 (test@example.com)")
     with pytest.raises(ValidationError, match="稳定版本"):
         manager.resolve_paper("1.21", "1")
+
+
+def test_falls_back_to_compatible_patch_version_when_base_version_not_in_papermc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class StatusFakeResponse(FakeResponse):
+        def __init__(self, payload: Any, status_code: int = 200) -> None:
+            super().__init__(payload)
+            self.status_code = status_code
+
+    def fake_get(url: str, **_kwargs: Any) -> StatusFakeResponse:
+        if url.endswith("/versions/26.1/builds"):
+            return StatusFakeResponse({"error": "version_not_found"}, status_code=404)
+        if url.endswith("/v3/projects/paper"):
+            return StatusFakeResponse(
+                {"versions": {"26.1": ["26.1.2", "26.1.1"]}}
+            )
+        if url.endswith("/versions/26.1.2/builds"):
+            return StatusFakeResponse(
+                [
+                    {
+                        "id": 74,
+                        "channel": "STABLE",
+                        "downloads": {
+                            "server:default": {
+                                "url": "https://fill-data.papermc.io/paper-26.1.2-74.jar",
+                                "checksums": {"sha256": "b" * 64},
+                            }
+                        },
+                    }
+                ]
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    user_agent = "test/1.0 (test@example.com)"
+    assert latest_stable_paper_build("26.1", user_agent=user_agent) == "74"
+    manager = ArtifactManager(tmp_path, user_agent=user_agent)
+    artifact = manager.resolve_paper("26.1", "74")
+    assert artifact.sha256 == "b" * 64
+    assert artifact.url.endswith("/paper-26.1.2-74.jar")
+
