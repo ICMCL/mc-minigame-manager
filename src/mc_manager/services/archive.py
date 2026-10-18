@@ -1,9 +1,12 @@
 import json
 import shutil
 import stat
+import struct
 import unicodedata
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from mc_manager.config import Settings
 from mc_manager.errors import ValidationError
@@ -99,30 +102,64 @@ class SafeZipExtractor:
                     raise ValidationError("special_file_not_allowed", "资源包中禁止特殊文件")
                 total += info.file_size
                 compressed_total += info.compress_size
-                if total > self.settings.max_extracted_bytes:
-                    raise ValidationError("resource_pack_expanded_too_large", "资源包展开后过大")
                 if relative.parts == ("pack.mcmeta",):
                     metadata_entries.append(info)
 
+            metadata_info = metadata_entries[0] if len(metadata_entries) == 1 else None
+            raw_metadata: bytes | None = None
             ratio = total / max(compressed_total, 1)
-            if ratio > self.settings.max_compression_ratio:
-                raise ValidationError(
-                    "compression_bomb",
-                    f"资源包 ZIP 总压缩比 {ratio:.1f} 超过安全限制 "
-                    f"{self.settings.max_compression_ratio:g}",
+            if (
+                total > self.settings.max_extracted_bytes
+                or ratio > self.settings.max_compression_ratio
+            ):
+                raw_metadata, metadata_size = self._scan_raw_resource_pack(
+                    archive, infos, metadata_info, compressed_total
+                )
+            else:
+                metadata_size = (
+                    metadata_info.file_size if metadata_info is not None else 0
                 )
 
-            if len(metadata_entries) != 1:
+            if len(metadata_entries) != 1 or metadata_info is None:
                 raise ValidationError(
                     "resource_pack_metadata_invalid",
                     "资源包 ZIP 根目录必须且只能包含一个 pack.mcmeta",
                 )
-            metadata_info = metadata_entries[0]
-            if metadata_info.file_size > 1024 * 1024:
+            if raw_metadata is None and metadata_size > 1024 * 1024:
+                raw_metadata, metadata_size = self._scan_raw_resource_pack(
+                    archive, infos, metadata_info, compressed_total
+                )
+            if metadata_size > 1024 * 1024:
                 raise ValidationError("resource_pack_metadata_too_large", "pack.mcmeta 过大")
             try:
-                metadata = json.loads(bundle.read(metadata_info).decode("utf-8-sig"))
-                pack_format = metadata["pack"]["pack_format"]
+                if raw_metadata is None:
+                    try:
+                        raw_metadata = bundle.read(metadata_info)
+                    except (RuntimeError, zipfile.BadZipFile, zlib.error):
+                        raw_metadata, metadata_size = self._scan_raw_resource_pack(
+                            archive, infos, metadata_info, compressed_total
+                        )
+                        if metadata_size > 1024 * 1024:
+                            raise ValidationError(
+                                "resource_pack_metadata_too_large", "pack.mcmeta 过大"
+                            ) from None
+                assert raw_metadata is not None
+                metadata = json.loads(raw_metadata.decode("utf-8-sig"))
+                if not isinstance(metadata, dict):
+                    raise TypeError("metadata must be a mapping")
+                metadata_dict = cast(dict[str, object], metadata)
+                raw_pack = metadata_dict["pack"]
+                if not isinstance(raw_pack, dict):
+                    raise TypeError("pack section must be a mapping")
+                pack = cast(dict[str, object], raw_pack)
+                pack_format = pack.get("pack_format")
+                if pack_format is None and "min_format" in pack:
+                    min_format = pack["min_format"]
+                    if isinstance(min_format, list):
+                        min_format_items = cast(list[object], min_format)
+                        pack_format = min_format_items[0] if min_format_items else None
+                    else:
+                        pack_format = min_format
             except (
                 KeyError,
                 TypeError,
@@ -143,6 +180,98 @@ class SafeZipExtractor:
                     "resource_pack_metadata_invalid", "pack.pack_format 必须是整数"
                 )
             return pack_format
+
+    def _scan_raw_resource_pack(
+        self,
+        archive: Path,
+        infos: list[zipfile.ZipInfo],
+        metadata_info: zipfile.ZipInfo | None,
+        compressed_total: int,
+    ) -> tuple[bytes | None, int]:
+        archive_size = archive.stat().st_size
+        actual_total = 0
+        metadata_chunks: list[bytes] | None = (
+            [] if metadata_info is not None else None
+        )
+        metadata_size = 0
+        try:
+            with archive.open("rb") as raw_file:
+                for info in infos:
+                    if info.is_dir() and info.compress_size == 0:
+                        continue
+                    if info.header_offset < 0 or info.header_offset + 30 > archive_size:
+                        raise zipfile.BadZipFile("Invalid local header offset")
+                    raw_file.seek(info.header_offset)
+                    header = raw_file.read(30)
+                    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+                        raise zipfile.BadZipFile("Invalid local file header")
+                    fnlen, exlen = struct.unpack_from("<HH", header, 26)
+                    data_offset = info.header_offset + 30 + fnlen + exlen
+                    if (
+                        info.compress_size < 0
+                        or data_offset + info.compress_size > archive_size
+                    ):
+                        raise zipfile.BadZipFile("Entry payload exceeds archive bounds")
+                    raw_file.seek(data_offset)
+                    if info.compress_type == zipfile.ZIP_STORED:
+                        decompressor = None
+                    elif info.compress_type == zipfile.ZIP_DEFLATED:
+                        decompressor = zlib.decompressobj(-15)
+                    else:
+                        raise zipfile.BadZipFile("Unsupported compression method")
+
+                    is_metadata = info is metadata_info
+                    remaining = info.compress_size
+                    while remaining > 0:
+                        chunk = raw_file.read(min(65536, remaining))
+                        if not chunk:
+                            raise zipfile.BadZipFile("Unexpected EOF in zip entry")
+                        remaining -= len(chunk)
+                        budget = self.settings.max_extracted_bytes - actual_total
+                        if decompressor is not None:
+                            decoded = decompressor.decompress(chunk, max(budget, 0) + 1)
+                        else:
+                            decoded = chunk
+                        actual_total += len(decoded)
+                        if actual_total > self.settings.max_extracted_bytes:
+                            raise ValidationError(
+                                "resource_pack_expanded_too_large", "资源包展开后过大"
+                            )
+                        if is_metadata and metadata_chunks is not None:
+                            if metadata_size <= 1024 * 1024:
+                                metadata_chunks.append(
+                                    decoded[: max(1024 * 1024 + 1 - metadata_size, 0)]
+                                )
+                            metadata_size += len(decoded)
+                    if decompressor is not None:
+                        flushed = decompressor.flush()
+                        actual_total += len(flushed)
+                        if actual_total > self.settings.max_extracted_bytes:
+                            raise ValidationError(
+                                "resource_pack_expanded_too_large", "资源包展开后过大"
+                            )
+                        if is_metadata and metadata_chunks is not None and flushed:
+                            if metadata_size <= 1024 * 1024:
+                                metadata_chunks.append(
+                                    flushed[: max(1024 * 1024 + 1 - metadata_size, 0)]
+                                )
+                            metadata_size += len(flushed)
+        except (OSError, zipfile.BadZipFile, zlib.error) as error:
+            raise ValidationError(
+                "resource_pack_metadata_invalid", "pack.mcmeta 不是有效的资源包元数据"
+            ) from error
+
+        ratio = actual_total / max(compressed_total, 1)
+        if ratio > self.settings.max_compression_ratio:
+            raise ValidationError(
+                "compression_bomb",
+                f"资源包 ZIP 总压缩比 {ratio:.1f} 超过安全限制 "
+                f"{self.settings.max_compression_ratio:g}",
+            )
+        return (
+            b"".join(metadata_chunks) if metadata_chunks is not None else None,
+            metadata_size,
+        )
 
     @staticmethod
     def validate_map_layout(directory: Path) -> None:

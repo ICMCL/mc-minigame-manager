@@ -4,7 +4,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -22,7 +22,13 @@ class PaperArtifact:
 RELEASE_VERSION = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 
 
-def _fetch_papermc_json(endpoint: str, user_agent: str, subject: str) -> Any:
+def _fetch_papermc_json(
+    endpoint: str,
+    user_agent: str,
+    subject: str,
+    *,
+    allow_not_found: bool = False,
+) -> Any:
     try:
         response = httpx.get(
             endpoint,
@@ -32,6 +38,8 @@ def _fetch_papermc_json(endpoint: str, user_agent: str, subject: str) -> Any:
         )
         if response.is_redirect:
             raise ValidationError("papermc_redirect_rejected", "拒绝 PaperMC API 重定向")
+        if allow_not_found and getattr(response, "status_code", 200) == 404:
+            return None
         response.raise_for_status()
     except httpx.HTTPError as error:
         raise ValidationError(
@@ -43,18 +51,30 @@ def _fetch_papermc_json(endpoint: str, user_agent: str, subject: str) -> Any:
         raise ValidationError("papermc_response_invalid", "PaperMC 返回格式无效") from error
 
 
+def _parse_release_version(version: str) -> tuple[int, int, int] | None:
+    normalized = version.strip()
+    if RELEASE_VERSION.fullmatch(normalized) is None:
+        return None
+    parts = [int(part) for part in normalized.split(".")]
+    if len(parts) == 2:
+        return (parts[0], parts[1], 0)
+    return (parts[0], parts[1], parts[2])
+
+
 def supported_paper_versions(user_agent: str) -> list[tuple[str, int]]:
     payload = _fetch_papermc_json(
         "https://fill.papermc.io/v3/projects/paper", user_agent, "版本"
     )
-    versions = payload.get("versions") if isinstance(payload, dict) else None
+    payload_dict = cast(dict[str, Any], payload) if isinstance(payload, dict) else None
+    versions = payload_dict.get("versions") if payload_dict is not None else None
     if not isinstance(versions, dict):
         raise ValidationError("papermc_response_invalid", "PaperMC 返回格式无效")
+    versions_dict = cast(dict[str, Any], versions)
     supported: list[tuple[str, int]] = []
-    for releases in versions.values():
+    for releases in versions_dict.values():
         if not isinstance(releases, list):
             raise ValidationError("papermc_response_invalid", "PaperMC 返回格式无效")
-        for release in releases:
+        for release in cast(list[object], releases):
             if not isinstance(release, str) or RELEASE_VERSION.fullmatch(release) is None:
                 continue
             try:
@@ -65,30 +85,80 @@ def supported_paper_versions(user_agent: str) -> list[tuple[str, int]]:
     return list(dict.fromkeys(supported))
 
 
-def _fetch_paper_builds(mc_version: str, user_agent: str) -> list[Any]:
+def _compatible_paper_versions(mc_version: str, user_agent: str) -> list[str]:
+    target = _parse_release_version(mc_version)
+    if target is None:
+        return []
+    try:
+        catalog = supported_paper_versions(user_agent)
+    except ValidationError as error:
+        if error.code == "papermc_response_invalid":
+            return []
+        raise
+    candidates: list[tuple[int, str]] = []
+    for release, _ in catalog:
+        if release == mc_version.strip():
+            continue
+        parsed = _parse_release_version(release)
+        if (
+            parsed is not None
+            and parsed[0] == target[0]
+            and parsed[1] == target[1]
+            and parsed[2] >= target[2]
+        ):
+            candidates.append((parsed[2], release))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [release for _, release in candidates]
+
+
+def _fetch_paper_builds(
+    mc_version: str, user_agent: str, *, allow_not_found: bool = False
+) -> list[object] | None:
     endpoint = f"https://fill.papermc.io/v3/projects/paper/versions/{mc_version}/builds"
-    payload = _fetch_papermc_json(endpoint, user_agent, "build")
+    payload = _fetch_papermc_json(
+        endpoint, user_agent, "build", allow_not_found=allow_not_found
+    )
+    if payload is None:
+        return None
     if not isinstance(payload, list):
         raise ValidationError("papermc_response_invalid", "PaperMC 返回格式无效")
-    return payload
+    return cast(list[object], payload)
+
+
+def _stable_build_ids(builds: list[object]) -> list[int]:
+    stable_ids: list[int] = []
+    for raw_item in builds:
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast(dict[str, Any], raw_item)
+        if (
+            item.get("channel") == "STABLE"
+            and str(item.get("id", "")).isdigit()
+            and isinstance(item.get("downloads"), dict)
+            and "server:default" in cast(dict[str, Any], item["downloads"])
+        ):
+            stable_ids.append(int(item["id"]))
+    return stable_ids
 
 
 def latest_stable_paper_build(mc_version: str, *, user_agent: str) -> str:
-    builds = _fetch_paper_builds(mc_version, user_agent)
-    stable_ids = [
-        int(item["id"])
-        for item in builds
-        if isinstance(item, dict)
-        and item.get("channel") == "STABLE"
-        and str(item.get("id", "")).isdigit()
-        and isinstance(item.get("downloads"), dict)
-        and "server:default" in item["downloads"]
-    ]
-    if not stable_ids:
-        raise ValidationError(
-            "paper_build_not_found", "该 Minecraft 版本没有可用的稳定 Paper build"
+    builds = _fetch_paper_builds(mc_version, user_agent, allow_not_found=True)
+    if builds is not None:
+        stable_ids = _stable_build_ids(builds)
+        if stable_ids:
+            return str(max(stable_ids))
+    for candidate in _compatible_paper_versions(mc_version, user_agent):
+        candidate_builds = _fetch_paper_builds(
+            candidate, user_agent, allow_not_found=True
         )
-    return str(max(stable_ids))
+        if candidate_builds is None:
+            continue
+        stable_ids = _stable_build_ids(candidate_builds)
+        if stable_ids:
+            return str(max(stable_ids))
+    raise ValidationError(
+        "paper_build_not_found", "该 Minecraft 版本没有可用的稳定 Paper build"
+    )
 
 
 class ArtifactManager:
@@ -108,16 +178,38 @@ class ArtifactManager:
         self.max_artifact_bytes = max_artifact_bytes
         self.root.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _find_build(payload: list[object], paper_build: str) -> dict[str, Any] | None:
+        for raw_item in payload:
+            if not isinstance(raw_item, dict):
+                continue
+            item = cast(dict[str, Any], raw_item)
+            if str(item.get("id")) == str(paper_build):
+                return item
+        return None
+
     def resolve_paper(self, mc_version: str, paper_build: str) -> PaperArtifact:
-        payload = _fetch_paper_builds(mc_version, self.user_agent)
-        build = next(
-            (
-                item
-                for item in payload
-                if isinstance(item, dict) and str(item.get("id")) == str(paper_build)
-            ),
-            None,
+        payload = _fetch_paper_builds(
+            mc_version, self.user_agent, allow_not_found=True
         )
+        build = self._find_build(payload, paper_build) if payload is not None else None
+        if build is None or (
+            not self.allow_unstable and build.get("channel") != "STABLE"
+        ):
+            for candidate in _compatible_paper_versions(mc_version, self.user_agent):
+                candidate_payload = _fetch_paper_builds(
+                    candidate, self.user_agent, allow_not_found=True
+                )
+                if candidate_payload is None:
+                    continue
+                candidate_build = self._find_build(candidate_payload, paper_build)
+                if candidate_build is not None and (
+                    self.allow_unstable or candidate_build.get("channel") == "STABLE"
+                ):
+                    build = candidate_build
+                    break
+                if build is None and candidate_build is not None:
+                    build = candidate_build
         if build is None:
             raise ValidationError("paper_build_not_found", "找不到指定的 Paper build")
         if not self.allow_unstable and build.get("channel") != "STABLE":
