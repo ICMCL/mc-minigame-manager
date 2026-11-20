@@ -300,11 +300,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             reusable = maps.latest_reusable_paper_build(session, mc_version)
         if reusable is not None:
             return reusable
+        paper_query_kwargs: dict[str, Any] = {
+            "user_agent": resolved_settings.papermc_user_agent,
+        }
+        if resolved_settings.allow_unstable_paper:
+            paper_query_kwargs["allow_unstable"] = True
         return await to_thread.run_sync(
             partial(
                 latest_stable_paper_build,
                 mc_version,
-                user_agent=resolved_settings.papermc_user_agent,
+                **paper_query_kwargs,
             )
         )
 

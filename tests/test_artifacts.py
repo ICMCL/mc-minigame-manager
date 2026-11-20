@@ -127,3 +127,32 @@ def test_falls_back_to_compatible_patch_version_when_base_version_not_in_papermc
     assert artifact.sha256 == "b" * 64
     assert artifact.url.endswith("/paper-26.1.2-74.jar")
 
+
+def test_allow_unstable_matches_exact_version_before_patch_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses: dict[str, Any] = {
+        "/versions/1.21.5/builds": [
+            {"id": 114, "channel": "ALPHA", "downloads": {"server:default": {}}},
+        ],
+        "/v3/projects/paper": {"versions": {"1.21": ["1.21.11", "1.21.5"]}},
+        "/versions/1.21.11/builds": [
+            {"id": 132, "channel": "STABLE", "downloads": {"server:default": {}}},
+        ],
+        "/versions/1.20.4/builds": [
+            {"id": 496, "channel": "STABLE", "downloads": {"server:default": {}}},
+            {"id": 499, "channel": "EXPERIMENTAL", "downloads": {"server:default": {}}},
+        ],
+    }
+    monkeypatch.setattr(
+        "httpx.get",
+        lambda url, **_kwargs: FakeResponse(
+            next(v for k, v in responses.items() if url.endswith(k))
+        ),
+    )
+    ua = "test/1.0 (test@example.com)"
+    assert latest_stable_paper_build("1.21.5", user_agent=ua) == "132"
+    assert latest_stable_paper_build("1.21.5", user_agent=ua, allow_unstable=True) == "114"
+    assert latest_stable_paper_build("1.20.4", user_agent=ua, allow_unstable=True) == "496"
+
+
