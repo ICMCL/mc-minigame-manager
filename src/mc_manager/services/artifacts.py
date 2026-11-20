@@ -125,39 +125,59 @@ def _fetch_paper_builds(
     return cast(list[object], payload)
 
 
-def _stable_build_ids(builds: list[object]) -> list[int]:
+def _select_build_id(
+    builds: list[object], *, allow_unstable: bool = False
+) -> int | None:
     stable_ids: list[int] = []
+    any_ids: list[int] = []
     for raw_item in builds:
         if not isinstance(raw_item, dict):
             continue
         item = cast(dict[str, Any], raw_item)
-        if (
-            item.get("channel") == "STABLE"
-            and str(item.get("id", "")).isdigit()
+        if not (
+            str(item.get("id", "")).isdigit()
             and isinstance(item.get("downloads"), dict)
             and "server:default" in cast(dict[str, Any], item["downloads"])
         ):
-            stable_ids.append(int(item["id"]))
-    return stable_ids
+            continue
+        build_id = int(item["id"])
+        any_ids.append(build_id)
+        if item.get("channel") == "STABLE":
+            stable_ids.append(build_id)
+    if stable_ids:
+        return max(stable_ids)
+    if allow_unstable and any_ids:
+        return max(any_ids)
+    return None
 
 
-def latest_stable_paper_build(mc_version: str, *, user_agent: str) -> str:
+def latest_stable_paper_build(
+    mc_version: str,
+    *,
+    user_agent: str,
+    allow_unstable: bool = False,
+) -> str:
     builds = _fetch_paper_builds(mc_version, user_agent, allow_not_found=True)
     if builds is not None:
-        stable_ids = _stable_build_ids(builds)
-        if stable_ids:
-            return str(max(stable_ids))
+        selected = _select_build_id(builds, allow_unstable=allow_unstable)
+        if selected is not None:
+            return str(selected)
     for candidate in _compatible_paper_versions(mc_version, user_agent):
         candidate_builds = _fetch_paper_builds(
             candidate, user_agent, allow_not_found=True
         )
         if candidate_builds is None:
             continue
-        stable_ids = _stable_build_ids(candidate_builds)
-        if stable_ids:
-            return str(max(stable_ids))
+        selected = _select_build_id(candidate_builds, allow_unstable=allow_unstable)
+        if selected is not None:
+            return str(selected)
     raise ValidationError(
-        "paper_build_not_found", "该 Minecraft 版本没有可用的稳定 Paper build"
+        "paper_build_not_found",
+        (
+            "该 Minecraft 版本没有可用的 Paper build"
+            if allow_unstable
+            else "该 Minecraft 版本没有可用的稳定 Paper build"
+        ),
     )
 
 

@@ -730,6 +730,27 @@ def test_map_upload_automatically_locks_latest_stable_paper_build(
     assert details["java_major"] == 21
 
 
+def test_map_upload_passes_allow_unstable_paper_setting(
+    settings: Settings, map_zip: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        "mc_manager.app.latest_stable_paper_build",
+        lambda mc_version, *, user_agent, allow_unstable=False: (
+            seen.append((mc_version, allow_unstable)) or "114"
+        ),
+    )
+    configured = settings.model_copy(update={"allow_unstable_paper": True})
+    with TestClient(create_app(configured)) as client:
+        upload = client.post(
+            "/api/maps",
+            data={"name": "Unstable build", "mc_version": "1.21.5"},
+            files={"map": ("map.zip", map_zip, "application/zip")},
+        )
+        assert upload.status_code == 201, upload.text
+    assert seen == [("1.21.5", True)]
+
+
 def test_map_upload_reads_minecraft_version_from_level_dat(
     app_client: tuple[TestClient, Worker, FakeRuntime],
 ) -> None:
