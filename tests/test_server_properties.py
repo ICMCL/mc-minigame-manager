@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mc_manager.schemas import ServerSettings
+from mc_manager.schemas import GameServerSettings, ServerSettings
 from mc_manager.services.server_properties import update_server_properties
 from mc_manager.services.server_settings import apply_server_settings
 
@@ -40,7 +40,8 @@ def test_server_settings_write_structured_and_custom_properties(tmp_path: Path) 
 
     apply_server_settings(
         properties,
-        ServerSettings(
+        GameServerSettings(
+            connection_throttle=1500,
             spawn_protection=0,
             gamemode="adventure",
             pvp=False,

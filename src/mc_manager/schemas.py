@@ -151,6 +151,10 @@ class UpdateMapRequest(ApiModel):
         return self
 
 
+class GameServerSettings(ServerSettings):
+    connection_throttle: int | None = Field(default=None, ge=0, le=2_147_483_647, strict=True)
+
+
 class GameView(ApiModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -183,7 +187,7 @@ class CreateGameRequest(ApiModel):
 
     map_id: int = Field(gt=0)
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    server_settings: ServerSettings | None = None
+    server_settings: GameServerSettings | None = None
 
 
 class GenerateMapRequest(ApiModel):

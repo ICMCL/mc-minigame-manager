@@ -45,6 +45,7 @@ from mc_manager.schemas import (
     CreateGameRequest,
     DeleteGameAccepted,
     GameLogsView,
+    GameServerSettings,
     GameView,
     GenerateMapRequest,
     LoadAccepted,
@@ -992,7 +993,7 @@ def _game_view(game: GameRecord, run: RunRecord | None, settings: Settings) -> G
         port=port,
         public_address=public_address,
         backups=[BackupView.model_validate(backup) for backup in game.retained_backups],
-        server_settings=ServerSettings.model_validate(game.server_settings),
+        server_settings=GameServerSettings.model_validate(game.server_settings),
     )
 
 

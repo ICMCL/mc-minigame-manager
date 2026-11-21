@@ -10,6 +10,7 @@ import nbtlib
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from ruamel.yaml import YAML
 from sqlalchemy import event
 from starlette.datastructures import FormData, State
 
@@ -72,9 +73,13 @@ def create_ready_game(
     map_id: int,
     *,
     key: str | None = None,
+    server_settings: dict[str, object] | None = None,
 ) -> int:
     headers = {"Idempotency-Key": key} if key else {}
-    response = client.post("/api/games", json={"map_id": map_id}, headers=headers)
+    payload: dict[str, object] = {"map_id": map_id}
+    if server_settings is not None:
+        payload["server_settings"] = server_settings
+    response = client.post("/api/games", json=payload, headers=headers)
     assert response.status_code == 202, response.text
     body = response.json()
     task = run_task(client, worker, body["task_id"])
@@ -343,18 +348,13 @@ def test_create_generated_map_template_without_world(
     assert "level-seed=" not in game_properties
     assert not list(game_path.rglob("level.dat"))
 
-    (game_path / "server.properties").write_text(
-        game_properties + "level-seed=should-be-removed\n",
-        encoding="utf-8",
-    )
+    edited_properties = game_properties.replace("gamemode=adventure", "gamemode=survival")
+    (game_path / "server.properties").write_text(edited_properties, encoding="utf-8")
 
     start = client.post("/api/start", json={"game_id": game_id})
     assert start.status_code == 202, start.text
     assert run_task(client, worker, start.json()["task_id"])["status"] == "succeeded"
-    restarted_properties = (game_path / "server.properties").read_text()
-    assert "gamemode=adventure" in restarted_properties
-    assert "level-seed=" not in restarted_properties
-    assert "server-port=25565" in restarted_properties
+    assert (game_path / "server.properties").read_text() == edited_properties
 
 
 def test_generated_map_retry_keeps_automatic_build_idempotent(
@@ -535,7 +535,47 @@ def test_each_game_has_its_own_id_and_files(
     assert {game["map_id"] for game in games} == {map_id}
 
 
-def test_paper_permissions_are_enforced_on_import_and_start(
+@pytest.mark.parametrize("throttle", [None, 1500])
+def test_connection_throttle_is_set_at_creation_only(
+    app_client: tuple[TestClient, Worker, FakeRuntime], upload_map, throttle: int | None
+) -> None:
+    client, worker, _runtime = app_client
+    files = {
+        "world/level.dat": b"test-level",
+        "bukkit.yml": b"# Map\nsettings: {allow-end: false, connection-throttle: 4000}\n",
+    }
+    map_id = upload_map(client, make_map_zip(files))
+    game_id = create_ready_game(
+        client, worker, map_id,
+        server_settings={"connection_throttle": throttle} if throttle is not None else None,
+    )
+    game_path = worker.settings.game_root / str(game_id)
+    bukkit = game_path / "bukkit.yml"
+    bukkit_settings = YAML(typ="safe").load(bukkit)["settings"]
+    assert bukkit_settings["connection-throttle"] == (throttle or 0)
+    assert "connection-throttle" not in (game_path / "server.properties").read_text()
+    assert bukkit.read_text().startswith("# Map\n")
+    assert bukkit_settings["allow-end"] is False
+    edited = "settings:\n  connection-throttle: 2500\n"
+    bukkit.write_text(edited, encoding="utf-8")
+    start = client.post("/api/start", json={"game_id": game_id})
+    assert start.status_code == 202, start.text
+    assert run_task(client, worker, start.json()["task_id"])["status"] == "succeeded"
+    assert bukkit.read_text() == edited
+
+
+@pytest.mark.parametrize("invalid", [-1, 0.5])
+def test_create_rejects_invalid_connection_throttle(
+    app_client: tuple[TestClient, Worker, FakeRuntime], invalid: int | float
+) -> None:
+    client, _, _ = app_client
+    response = client.post(
+        "/api/games", json={"map_id": 1, "server_settings": {"connection_throttle": invalid}}
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_paper_permissions_are_set_on_import_and_creation(
     app_client: tuple[TestClient, Worker, FakeRuntime], upload_map
 ) -> None:
     client, worker, _runtime = app_client
@@ -564,21 +604,14 @@ def test_paper_permissions_are_enforced_on_import_and_start(
     properties_path = (
         app_state(client).settings.game_root / str(game_id) / "server.properties"
     )
-    properties_path.write_text(
-        properties_path.read_text()
-        .replace("enable-command-block=true", "enable-command-block=false")
-        .replace("function-permission-level=4", "function-permission-level=1")
-        .replace("op-permission-level=4", "op-permission-level=1")
-    )
-
+    created_properties = properties_path.read_text()
+    assert "enable-command-block=true" in created_properties
+    assert "function-permission-level=4" in created_properties
+    assert "op-permission-level=4" in created_properties
     start = client.post("/api/start", json={"game_id": game_id})
     assert start.status_code == 202, start.text
     task = run_task(client, worker, start.json()["task_id"])
     assert task["status"] == "succeeded"
-    started_properties = properties_path.read_text()
-    assert "enable-command-block=true" in started_properties
-    assert "function-permission-level=4" in started_properties
-    assert "op-permission-level=4" in started_properties
     operators = json.loads((properties_path.parent / "ops.json").read_text())
     assert operators == [
         {
