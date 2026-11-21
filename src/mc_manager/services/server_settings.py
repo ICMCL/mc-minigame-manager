@@ -1,7 +1,12 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
-from typing import Final
+from tempfile import TemporaryDirectory
+from typing import Final, cast
 
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+from mc_manager.errors import ValidationError
 from mc_manager.schemas import ServerSettings
 from mc_manager.services.server_properties import update_server_properties
 
@@ -30,13 +35,12 @@ def server_settings_properties(
         if isinstance(settings, ServerSettings)
         else ServerSettings.model_validate(settings)
     )
-    payload = model.model_dump(exclude_none=True)
-    custom = payload.pop("custom", {})
+    payload = model.model_dump(exclude_none=True, include=set(PROPERTY_NAMES))
     properties = {
         PROPERTY_NAMES[key]: str(value).lower() if isinstance(value, bool) else str(value)
         for key, value in payload.items()
     }
-    properties.update(custom)
+    properties.update(model.custom)
     return properties
 
 
@@ -54,3 +58,38 @@ def apply_server_settings(
         {**properties, **(forced or {})},
         remove=inherited_properties.keys() - properties.keys(),
     )
+
+
+def set_connection_throttle(path: Path, milliseconds: int) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValidationError("invalid_bukkit_config", "bukkit.yml 必须为普通文件")
+
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    try:
+        content = cast(object, yaml.load(path))  # pyright: ignore[reportUnknownMemberType]
+    except FileNotFoundError:
+        content = None
+    except YAMLError as error:
+        raise ValidationError("invalid_bukkit_config", "无效的 Bukkit YAML") from error
+
+    document = _bukkit_mapping(content)
+    settings = _bukkit_mapping(document.get("settings"))
+    throttle = settings.get("connection-throttle")
+    if isinstance(throttle, int) and not isinstance(throttle, bool) and throttle == milliseconds:
+        return
+    settings["connection-throttle"] = milliseconds
+    document["settings"] = settings
+
+    with TemporaryDirectory(dir=path.parent) as directory:
+        temporary = Path(directory) / path.name
+        yaml.dump(document, temporary)  # pyright: ignore[reportUnknownMemberType]
+        temporary.replace(path)
+
+
+def _bukkit_mapping(value: object) -> MutableMapping[str, object]:
+    if value is None:
+        return {}
+    if not isinstance(value, MutableMapping):
+        raise ValidationError("invalid_bukkit_config", "bukkit.yml 配置必须为键值映射")
+    return cast(MutableMapping[str, object], value)

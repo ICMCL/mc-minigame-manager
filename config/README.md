@@ -35,6 +35,10 @@ frps Token 直接填写在各自配置的 `auth.token` 中，因此所有 `frpc*
 
 不要提交此目录中的实际配置、Token、备份或临时副本。
 
+`MC_CONTAINER_CPUS` 和 `MC_CONTAINER_MEMORY` 设置每个游戏容器的 CPU 算力和内存上限，
+例如 `4` 和 `3g` 表示每局最多 4 核算力、3 GiB 内存。多局并行时需为宿主机和其他服务
+预留资源。配置部署并重启 Worker 后，对新创建的容器生效；已有游戏需停止后重新启动。
+
 `MC_DEFAULT_OPERATORS_JSON` 配置所有游戏的默认 4 级 OP 名单，格式为
 `{"Java玩家名":"正版UUID"}`。Worker 会在每次启动 Paper 前合并名单，不会删除地图已有
 管理员。玩家改名后应更新键名，UUID 保持不变。

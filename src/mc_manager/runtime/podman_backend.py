@@ -141,6 +141,8 @@ class PodmanRuntime(RuntimeBackend):
                 "-XX:+UseG1GC",
                 "-jar",
                 "/opt/paper/paper.jar",
+                "--port",
+                "25565",
                 "--nogui",
             ],
             timeout=120,

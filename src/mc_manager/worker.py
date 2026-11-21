@@ -26,6 +26,7 @@ from mc_manager.models import GameRecord, RunRecord, TaskRecord
 from mc_manager.reconcile import Reconciler
 from mc_manager.runtime import RuntimeBackend, build_runtime
 from mc_manager.runtime.base import RuntimeSpec
+from mc_manager.schemas import GameServerSettings
 from mc_manager.services.artifacts import ArtifactManager
 from mc_manager.services.backups import BackupService
 from mc_manager.services.ports import PortService
@@ -33,7 +34,7 @@ from mc_manager.services.server_properties import (
     PAPER_PERMISSION_PROPERTIES,
     update_server_operators,
 )
-from mc_manager.services.server_settings import apply_server_settings
+from mc_manager.services.server_settings import apply_server_settings, set_connection_throttle
 from mc_manager.services.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -160,9 +161,13 @@ class Worker:
                     game_path,
                     prefix=f"create-game-{game.game_id}",
                 )
+            server_settings = GameServerSettings.model_validate(game.server_settings)
+            set_connection_throttle(
+                game_path / "bukkit.yml", server_settings.connection_throttle or 0
+            )
             apply_server_settings(
                 game_path / "server.properties",
-                game.server_settings,
+                server_settings,
                 inherited=source.server_settings,
                 forced={
                     **PAPER_PERMISSION_PROPERTIES,
@@ -231,15 +236,6 @@ class Worker:
             session.commit()
             game_path = self.storage.resolve(game.relative_path)
             self.artifacts.accept_eula(game_path)
-            apply_server_settings(
-                game_path / "server.properties",
-                game.server_settings,
-                inherited=game.map.server_settings,
-                forced={
-                    **PAPER_PERMISSION_PROPERTIES,
-                    "server-port": "25565",
-                },
-            )
             update_server_operators(
                 game_path / "ops.json",
                 self.settings.default_operators,

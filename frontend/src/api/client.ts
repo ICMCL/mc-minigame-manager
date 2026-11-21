@@ -187,11 +187,11 @@ export const api = {
   game: (gameId: number) => request<Game>(`/api/games/${gameId}`),
   gameLogs: (gameId: number, tail = 500) =>
     request<GameLogs>(`/api/games/${gameId}/logs?tail=${tail}`, { cache: 'no-store' }),
-  createGame: (mapId: number, name?: string, serverSettings?: ServerSettings) => {
+  createGame: (mapId: number, name?: string, settings?: ServerSettings & { connection_throttle?: number }) => {
     const body = {
       map_id: mapId,
       name: name || null,
-      server_settings: serverSettings ?? null,
+      server_settings: settings ?? null,
     }
     return command<TaskAccepted>('/api/games', body, 'create-game')
   },

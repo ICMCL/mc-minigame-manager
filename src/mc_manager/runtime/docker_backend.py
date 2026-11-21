@@ -55,6 +55,8 @@ class DockerRuntime(RuntimeBackend):
                 "-XX:+UseG1GC",
                 "-jar",
                 "/opt/paper/paper.jar",
+                "--port",
+                "25565",
                 "--nogui",
             ],
             name=spec.container_name,
