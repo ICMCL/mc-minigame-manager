@@ -40,6 +40,47 @@ async function render() {
   return { dialog: wrapper.findComponent(AddMapDialog), router }
 }
 
+describe('AddMapDialog file drops', () => {
+  it('stages the dropped map and resource pack separately until import is confirmed', async () => {
+    const upload = vi.spyOn(api, 'uploadMap').mockResolvedValue({
+      map_id: 7, name: 'Castle', mc_version: '1.20.4',
+    })
+    const { dialog } = await render()
+    const mapFile = new File(['world'], 'Castle.ZIP')
+    const resourcePack = new File(['textures'], 'Textures.zip')
+    const zone = dialog.get('.drop-zone')
+    const mapTransfer = { types: ['Files'], files: [mapFile], dropEffect: 'none' }
+    await zone.trigger('dragover', { dataTransfer: mapTransfer })
+    expect(mapTransfer.dropEffect).toBe('copy')
+    await zone.trigger('drop', { dataTransfer: mapTransfer })
+    await dialog.get('.resource-pack-picker').trigger('drop', {
+      dataTransfer: { types: ['Files'], files: [resourcePack] },
+    })
+    expect(dialog.get('.drop-zone strong').text()).toBe(mapFile.name)
+    expect(dialog.get('.selected-pack').text()).toContain(resourcePack.name)
+    expect(upload).not.toHaveBeenCalled()
+    await dialog.get('.dialog-actions .primary').trigger('click')
+    expect(upload).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Castle', mapFile, resourcePack }), expect.any(Function),
+    )
+  })
+
+  it('rejects non-ZIP and multi-file drops without replacing an existing selection', async () => {
+    const { dialog } = await render()
+    const zone = dialog.get('.drop-zone')
+    const map = new File(['world'], 'Castle.zip')
+    const drop = (files: File[]) => zone.trigger('drop', { dataTransfer: { types: ['Files'], files } })
+    await drop([new File(['text'], 'notes.txt')])
+    expect(dialog.get('[role="alert"]').text()).toContain('ZIP')
+    expect(dialog.get('.dialog-actions .primary').attributes('disabled')).toBeDefined()
+    await drop([map])
+    expect(dialog.find('[role="alert"]').exists()).toBe(false)
+    await drop([new File(['a'], 'A.zip'), new File(['b'], 'B.zip')])
+    expect(dialog.get('[role="alert"]').text()).toContain('一个 ZIP')
+    expect(dialog.get('.drop-zone strong').text()).toBe(map.name)
+  })
+})
+
 describe('AddMapDialog completion', () => {
   it('allows detail navigation and removes unload protection after uploading', async () => {
     const alert = vi.fn()
