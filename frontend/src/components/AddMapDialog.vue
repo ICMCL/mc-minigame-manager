@@ -11,6 +11,8 @@ import ServerSettingsFields from './ServerSettingsFields.vue'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; added: [mapId: number] }>()
 const mode = ref<'upload' | 'generated'>('upload')
+type UploadTarget = 'map' | 'resourcePack'
+const dragTarget = ref<UploadTarget | null>(null)
 const mapFile = ref<File | null>(null)
 const generatedName = ref('')
 const mcVersion = ref('')
@@ -42,6 +44,7 @@ function emptySettings(): ServerSettings {
 watch(() => props.open, async (open) => {
   if (!open) return
   mode.value = 'upload'
+  dragTarget.value = null
   mapFile.value = null
   generatedName.value = ''
   mcVersion.value = ''
@@ -96,12 +99,44 @@ onBeforeUnmount(() => {
   if (phase.value === 'uploading') abortController.value?.abort()
 })
 
-function selectMap(event: Event) {
-  mapFile.value = (event.target as HTMLInputElement).files?.[0] ?? null
+function selectZip(target: UploadTarget, files: FileList | null) {
+  const file = files?.[0]
+  if (busy.value || !file) return
+  const label = target === 'map' ? '地图' : '玩家资源包'
+  if (files.length !== 1 || !/\.zip$/i.test(file.name)) {
+    error.value = `请为${label}选择一个 ZIP 文件`
+    return
+  }
+  if (target === 'map') mapFile.value = file
+  else resourcePack.value = file
+  error.value = ''
 }
 
-function selectResourcePack(event: Event) {
-  resourcePack.value = (event.target as HTMLInputElement).files?.[0] ?? null
+function pickZip(event: Event, target: UploadTarget) {
+  const input = event.currentTarget as HTMLInputElement
+  selectZip(target, input.files)
+  input.value = ''
+}
+
+function dragOver(event: DragEvent, target: UploadTarget | null = null) {
+  const transfer = event.dataTransfer
+  if (!transfer?.types.includes('Files')) return
+  event.preventDefault()
+  dragTarget.value = busy.value ? null : target
+  transfer.dropEffect = dragTarget.value ? 'copy' : 'none'
+}
+
+function dragLeave(event: DragEvent) {
+  const zone = event.currentTarget as HTMLElement
+  if (!(event.relatedTarget instanceof Node) || !zone.contains(event.relatedTarget)) dragTarget.value = null
+}
+
+function dropZip(event: DragEvent, target?: UploadTarget) {
+  dragTarget.value = null
+  const transfer = event.dataTransfer
+  if (!transfer?.files.length && !transfer?.types.includes('Files')) return
+  event.preventDefault()
+  if (target && transfer) selectZip(target, transfer.files)
 }
 
 function validatePaperArtifact(): boolean {
@@ -193,7 +228,7 @@ function cancel() {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="dialog-backdrop upload-backdrop">
+    <div v-if="open" class="dialog-backdrop upload-backdrop" @dragover="dragOver($event)" @drop="dropZip($event)">
       <section class="dialog-card upload-dialog" role="dialog" aria-modal="true" aria-labelledby="add-map-title">
         <div class="eyebrow">Map template</div>
         <h2 id="add-map-title">添加地图</h2>
@@ -205,12 +240,19 @@ function cancel() {
         <div v-if="mode === 'upload'" role="tabpanel" class="mode-panel">
           <MapRequirements compact />
           <div class="upload-grid">
-            <label class="drop-zone"><input type="file" accept=".zip,application/zip" @change="selectMap" /><span class="drop-icon">⇧</span><strong>{{ mapFile?.name ?? '选择 map.zip' }}</strong><small>{{ mapFile ? formatBytes(mapFile.size) : '必须包含 level.dat，最大 2 GiB' }}</small></label>
+            <label class="drop-zone" :class="{ 'drag-active': dragTarget === 'map' }"
+              @dragover.stop="dragOver($event, 'map')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'map')">
+              <input type="file" accept=".zip,application/zip" aria-label="选择地图 ZIP" :disabled="busy" @change="pickZip($event, 'map')" />
+              <span class="drop-icon" aria-hidden="true">⇧</span>
+              <strong>{{ mapFile?.name ?? '拖入地图 ZIP，或点击选择' }}</strong>
+              <small>{{ mapFile ? formatBytes(mapFile.size) : '必须包含 level.dat，最大 2 GiB' }}</small>
+            </label>
             <div class="form-stack"><div class="selection-summary"><strong>{{ mapName }}</strong><span>地图名称取自 ZIP 文件名</span></div><div class="selection-summary"><strong>Minecraft 版本自动识别</strong><span>后端读取 level.dat</span></div></div>
           </div>
-          <section class="resource-pack-picker">
-            <div class="resource-pack-heading"><div><strong>玩家资源包 <small>可选，仅一个 ZIP</small></strong><p>单独上传的资源包优先于地图根目录的 resources.zip。</p></div><label class="button ghost small resource-pack-file"><input type="file" accept=".zip,application/zip" @change="selectResourcePack" />{{ resourcePack ? '更换文件' : '选择资源包' }}</label></div>
-            <div v-if="resourcePack" class="resource-pack-options"><div class="selected-pack"><span>▣</span><div><strong>{{ resourcePack.name }}</strong><small>{{ formatBytes(resourcePack.size) }} · 上限 250 MiB</small></div><button type="button" aria-label="移除资源包" @click="resourcePack = null">×</button></div><label class="check-field"><input v-model="resourcePackRequired" type="checkbox" /><span><strong>要求玩家接受资源包</strong><small>拒绝后无法进入游戏。</small></span></label><label class="field"><span>下载提示 <small>可选，最多 256 字</small></span><input v-model="resourcePackPrompt" maxlength="256" /></label></div>
+          <section class="resource-pack-picker" :class="{ 'drag-active': dragTarget === 'resourcePack' }"
+            @dragover.stop="dragOver($event, 'resourcePack')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'resourcePack')">
+            <div class="resource-pack-heading"><div><strong>玩家资源包 <small>可选，仅一个 ZIP</small></strong><p>可将资源包 ZIP 拖入此处。单独上传的资源包优先于地图根目录的 resources.zip。</p></div><label class="button ghost small resource-pack-file"><input type="file" accept=".zip,application/zip" :disabled="busy" @change="pickZip($event, 'resourcePack')" />{{ resourcePack ? '更换文件' : '选择资源包' }}</label></div>
+            <div v-if="resourcePack" class="resource-pack-options"><div class="selected-pack"><span>▣</span><div><strong>{{ resourcePack.name }}</strong><small>{{ formatBytes(resourcePack.size) }} · 上限 250 MiB</small></div><button type="button" aria-label="移除资源包" :disabled="busy" @click="resourcePack = null">×</button></div><label class="check-field"><input v-model="resourcePackRequired" type="checkbox" /><span><strong>要求玩家接受资源包</strong><small>拒绝后无法进入游戏。</small></span></label><label class="field"><span>下载提示 <small>可选，最多 256 字</small></span><input v-model="resourcePackPrompt" maxlength="256" /></label></div>
           </section>
         </div>
 
@@ -227,7 +269,7 @@ function cancel() {
         <div v-if="artifactAdvanced" class="advanced-panel"><label class="field"><span>固定 Paper build <small>留空自动选择稳定版</small></span><input v-model="paperBuild" placeholder="例如 497" /></label><label class="field"><span>Paper HTTPS URL</span><input v-model="paperUrl" placeholder="https://…/paper.jar" /></label><label class="field"><span>SHA-256</span><input v-model="paperSha256" maxlength="64" placeholder="64 位校验值" /></label></div>
 
         <div v-if="busy" class="upload-progress"><div><span>{{ phase === 'uploading' ? '正在上传' : phase === 'validating' ? '服务器正在解压并校验' : '正在创建模板' }}</span><strong>{{ phase === 'uploading' ? `${Math.round(progress * 100)}%` : '请稍候' }}</strong></div><div class="progress-track" :class="{ indeterminate: phase !== 'uploading' }"><span :style="{ width: `${progress * 100}%` }" /></div></div>
-        <p v-if="error" class="inline-error">{{ error }}</p>
+        <p v-if="error" role="alert" class="inline-error">{{ error }}</p>
         <div class="dialog-actions"><button class="button ghost" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button><button class="button primary" :disabled="busy || (mode === 'upload' ? !mapFile : !generatedName.trim() || !mcVersion.trim())" @click="submit">{{ busy ? '处理中…' : mode === 'upload' ? '上传并导入' : '创建模板' }}</button></div>
       </section>
     </div>
@@ -240,6 +282,9 @@ function cancel() {
 .mode-tabs button.active { border-color: var(--accent); color: var(--text); }
 .mode-tabs button:disabled { cursor: not-allowed; opacity: .6; }
 .mode-panel, .generated-fields { display: grid; gap: 16px; }
+.drop-zone.drag-active, .resource-pack-picker.drag-active { border-color: var(--green); background: #eef4e9; outline: 2px solid var(--green); }
+.drop-zone input { display: block; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.drop-zone:focus-within, .resource-pack-file:focus-within { outline: 2px solid var(--green); }
 .generated-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .generated-fields .selection-summary, .generated-fields .field-note { grid-column: 1 / -1; }
 .settings-panel { max-height: 46vh; overflow: auto; }
