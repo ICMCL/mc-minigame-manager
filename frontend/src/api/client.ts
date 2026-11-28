@@ -5,6 +5,7 @@ import type {
   GameLogs,
   GenerateMapInput,
   MapRecord,
+  MapReplaceInput,
   MapUploadInput,
   MapUploadResult,
   PaperVersion,
@@ -214,10 +215,19 @@ export const api = {
   status: () => request<Status>('/api/status'),
   uploadMap: (input: MapUploadInput, onProgress: (value: number) => void) =>
     uploadMap(input, onProgress),
+  replaceMap: (mapId: number, input: MapReplaceInput, onProgress: (value: number) => void) =>
+    uploadMap({ ...input, name: '', replaceMapId: mapId }, onProgress),
 }
 
-async function uploadMap(input: MapUploadInput, onProgress: (value: number) => void): Promise<MapUploadResult> {
+interface InternalMapUploadInput extends MapUploadInput {
+  replaceMapId?: number
+  keepResourcePack?: boolean
+}
+
+async function uploadMap(input: InternalMapUploadInput, onProgress: (value: number) => void): Promise<MapUploadResult> {
   const fingerprint = JSON.stringify({
+    replaceMapId: input.replaceMapId ?? null,
+    keepResourcePack: input.keepResourcePack ?? true,
     map: [input.mapFile.name, input.mapFile.size, input.mapFile.lastModified],
     resourcePack: input.resourcePack
       ? [input.resourcePack.name, input.resourcePack.size, input.resourcePack.lastModified]
@@ -230,7 +240,9 @@ async function uploadMap(input: MapUploadInput, onProgress: (value: number) => v
     paperSha256: input.paperSha256 ?? '',
     serverSettings: input.serverSettings ?? null,
   })
-  const storageKey = 'mc-manager-idempotency:upload-map'
+  const storageKey = input.replaceMapId
+    ? `mc-manager-idempotency:replace-map:${input.replaceMapId}`
+    : 'mc-manager-idempotency:upload-map'
   const candidate = readSavedIdempotency(storageKey)
   const files = [
     { kind: 'map', file: input.mapFile },
@@ -252,7 +264,7 @@ async function uploadMap(input: MapUploadInput, onProgress: (value: number) => v
   const abortFromCaller = () => controller.abort()
   if (input.signal?.aborted) controller.abort()
   else input.signal?.addEventListener('abort', abortFromCaller, { once: true })
-  const metadata = {
+  const metadata: Record<string, unknown> = {
     map_size: input.mapFile.size,
     resource_pack_size: input.resourcePack?.size ?? 0,
     resource_pack_filename: input.resourcePack?.name ?? '',
@@ -263,6 +275,10 @@ async function uploadMap(input: MapUploadInput, onProgress: (value: number) => v
     paper_url: input.paperUrl ?? '',
     paper_sha256: input.paperSha256 ?? '',
     server_settings: JSON.stringify(input.serverSettings ?? {}),
+  }
+  if (input.replaceMapId !== undefined) {
+    metadata.replace_map_id = input.replaceMapId
+    metadata.keep_resource_pack = input.keepResourcePack ?? true
   }
   try {
     const created = await request<ChunkedUploadCreated>(`/api/uploads/${uploadId}`, {

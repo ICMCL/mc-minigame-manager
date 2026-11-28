@@ -32,6 +32,9 @@ class UploadCompletion:
 
 class ChunkedUploadStore:
     METADATA_DEFAULTS: ClassVar[dict[str, object]] = {
+        "name": "",
+        "replace_map_id": None,
+        "keep_resource_pack": True,
         "resource_pack_size": 0,
         "resource_pack_filename": "",
         "resource_pack_required": False,
@@ -338,13 +341,22 @@ class ChunkedUploadStore:
                 raise ValidationError(
                     "upload_metadata_invalid", f"{key} 格式或长度无效"
                 )
-        if not str(canonical.get("name", "")).strip():
-            raise ValidationError("name_required", "地图名称不能为空")
-        required_pack = canonical.get("resource_pack_required")
-        if not isinstance(required_pack, bool):
+        replace_map_id = canonical.get("replace_map_id")
+        if replace_map_id is not None and (
+            not isinstance(replace_map_id, int)
+            or isinstance(replace_map_id, bool)
+            or replace_map_id <= 0
+        ):
             raise ValidationError(
-                "upload_metadata_invalid", "resource_pack_required 必须是布尔值"
+                "upload_metadata_invalid", "replace_map_id 必须是正整数"
             )
+        if replace_map_id is None and not str(canonical.get("name", "")).strip():
+            raise ValidationError("name_required", "地图名称不能为空")
+        for bool_key in ("resource_pack_required", "keep_resource_pack"):
+            if not isinstance(canonical.get(bool_key), bool):
+                raise ValidationError(
+                    "upload_metadata_invalid", f"{bool_key} 必须是布尔值"
+                )
         self._size(canonical, "map_size", required=True)
         self._size(canonical, "resource_pack_size", required=False)
         return {

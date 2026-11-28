@@ -69,23 +69,15 @@ class MapService:
         numeric_builds = [int(build) for build in builds if build.isdigit()]
         return str(max(numeric_builds)) if numeric_builds else None
 
-    def prepare_import(
-        self,
-        session: Session,
+    @staticmethod
+    def _validate_runtime_metadata(
         *,
-        name: str,
         mc_version: str,
         paper_build: str,
         java_major: int,
         paper_url: str | None,
         paper_sha256: str | None,
-        idempotency_key: str | None,
-        request_hash: str,
-        source_type: MapSourceType = MapSourceType.UPLOADED,
-        server_settings: Mapping[str, object] | None = None,
-    ) -> MapRecord:
-        if not name.strip():
-            raise ValidationError("name_required", "地图名称不能为空")
+    ) -> None:
         if not mc_version.strip() or not paper_build.strip():
             raise ValidationError("runtime_metadata_required", "必须指定 MC 版本和 Paper build")
         try:
@@ -106,6 +98,31 @@ class MapService:
             raise ValidationError(
                 "paper_artifact_incomplete", "paper_url 和 paper_sha256 必须同时提供"
             )
+
+    def prepare_import(
+        self,
+        session: Session,
+        *,
+        name: str,
+        mc_version: str,
+        paper_build: str,
+        java_major: int,
+        paper_url: str | None,
+        paper_sha256: str | None,
+        idempotency_key: str | None,
+        request_hash: str,
+        source_type: MapSourceType = MapSourceType.UPLOADED,
+        server_settings: Mapping[str, object] | None = None,
+    ) -> MapRecord:
+        if not name.strip():
+            raise ValidationError("name_required", "地图名称不能为空")
+        self._validate_runtime_metadata(
+            mc_version=mc_version,
+            paper_build=paper_build,
+            java_major=java_major,
+            paper_url=paper_url,
+            paper_sha256=paper_sha256,
+        )
 
         record = MapRecord(
             state=ResourceState.PREPARING,
@@ -209,6 +226,134 @@ class MapService:
             shutil.rmtree(staging, ignore_errors=True)
             shutil.rmtree(destination, ignore_errors=True)
             raise
+
+    def replace_import(
+        self,
+        session: Session,
+        record: MapRecord,
+        *,
+        archive_path: Path,
+        mc_version: str,
+        paper_build: str,
+        java_major: int,
+        paper_url: str | None,
+        paper_sha256: str | None,
+        name: str | None = None,
+        resource_pack: ResourcePackImport | None = None,
+        keep_resource_pack: bool = True,
+    ) -> MapRecord:
+        if record.state != ResourceState.READY:
+            raise ConflictError("map_not_ready", "地图尚未准备完成, 不能覆盖")
+        if record.source_type != MapSourceType.UPLOADED:
+            raise ValidationError("map_not_uploaded", "自然生成模板不支持上传覆盖地图文件")
+        if name is not None and not name.strip():
+            raise ValidationError("name_required", "地图名称不能为空")
+        self._validate_runtime_metadata(
+            mc_version=mc_version,
+            paper_build=paper_build,
+            java_major=java_major,
+            paper_url=paper_url,
+            paper_sha256=paper_sha256,
+        )
+
+        destination = self.storage.resolve(record.relative_path)
+        staging = self.storage.staging_path(f"replace-map-{record.map_id}")
+        try:
+            self.extractor.extract(archive_path, staging)
+            self._unwrap_single_root(staging)
+            self.extractor.validate_map_layout(staging)
+            bundled_resource_pack = staging / "resources.zip"
+            had_bundled_resource_pack = bundled_resource_pack.is_file()
+            self._normalize_server_root(staging)
+            apply_server_settings(
+                staging / "server.properties",
+                record.server_settings,
+            )
+            if had_bundled_resource_pack and not bundled_resource_pack.is_file():
+                bundled_resource_pack = staging / "world" / "resources.zip"
+            selected_resource_pack = resource_pack
+            if selected_resource_pack is None and bundled_resource_pack.is_file():
+                selected_resource_pack = self._resource_pack_import(bundled_resource_pack)
+            data_version = read_data_version(staging)
+            if selected_resource_pack is not None:
+                resource_pack_metadata = self._install_resource_pack(
+                    staging, record.map_id, selected_resource_pack
+                )
+            elif keep_resource_pack and record.resource_pack is not None:
+                resource_pack_metadata = self._preserve_resource_pack(
+                    staging, destination, record
+                )
+            else:
+                resource_pack_metadata = None
+            if bundled_resource_pack.is_file():
+                bundled_resource_pack.unlink()
+            digest, _ = self.storage.tree_digest(staging)
+
+            with self.storage.replace_tree_transaction(
+                staging,
+                destination,
+                prefix=f"replace-map-{record.map_id}",
+            ):
+                if name is not None:
+                    record.name = name.strip()
+                record.mc_version = mc_version.strip()
+                record.data_version = data_version
+                record.paper_build = paper_build.strip()
+                record.java_major = java_major
+                record.paper_url = paper_url
+                record.paper_sha256 = paper_sha256.lower() if paper_sha256 else None
+                record.content_sha256 = digest
+                record.extra_metadata = {
+                    **record.extra_metadata,
+                    "resource_pack": resource_pack_metadata,
+                }
+                try:
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    raise
+            return record
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _preserve_resource_pack(
+        self,
+        staging: Path,
+        existing_destination: Path,
+        record: MapRecord,
+    ) -> dict[str, object] | None:
+        existing_metadata = record.resource_pack
+        existing_file = (
+            existing_destination
+            / ".mc-manager-resources"
+            / RESOURCE_PACK_STORAGE_NAME
+        )
+        if existing_metadata is None or not existing_file.is_file():
+            return None
+        imported = self._resource_pack_import(existing_file)
+        filename = str(existing_metadata.get("filename", "resources.zip"))
+        if not SAFE_RESOURCE_NAME.fullmatch(filename):
+            filename = "resources.zip"
+        required = bool(existing_metadata.get("required", False))
+        raw_prompt = existing_metadata.get("prompt")
+        prompt = str(raw_prompt) if isinstance(raw_prompt, str) and raw_prompt else None
+        preserved = ResourcePackImport(
+            path=existing_file,
+            filename=filename,
+            sha1=imported.sha1,
+            sha256=imported.sha256,
+            size_bytes=imported.size_bytes,
+            required=required,
+            prompt=prompt,
+        )
+        if self.resource_pack_base_url is not None:
+            return self._install_resource_pack(staging, record.map_id, preserved)
+        metadata = dict(existing_metadata)
+        resource_directory = staging / ".mc-manager-resources"
+        resource_directory.mkdir(mode=0o750, exist_ok=True)
+        shutil.copy2(existing_file, resource_directory / RESOURCE_PACK_STORAGE_NAME)
+        self._write_resource_pack_metadata(staging, metadata)
+        return metadata
 
     def update_map(
         self, session: Session, record: MapRecord, request: UpdateMapRequest

@@ -2,6 +2,8 @@ import hashlib
 import os
 import shutil
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 from mc_manager.errors import ValidationError
@@ -62,20 +64,33 @@ class Storage:
                 shutil.rmtree(staging, ignore_errors=True)
 
     def replace_tree_atomic(self, source: Path, destination: Path, *, prefix: str) -> None:
+        with self.replace_tree_transaction(source, destination, prefix=prefix):
+            pass
+
+    @contextmanager
+    def replace_tree_transaction(
+        self, source: Path, destination: Path, *, prefix: str
+    ) -> Generator[None, None, None]:
         self.assert_safe_tree(source)
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging = self.temporary_sibling(destination, f"{prefix}-new")
         rollback = self.temporary_sibling(destination, f"{prefix}-old")
+        swapped = False
         try:
             self._copy_tree_content(source, staging)
             self.assert_safe_tree(staging)
             if destination.exists():
                 os.replace(destination, rollback)
             os.replace(staging, destination)
-            if rollback.exists():
-                shutil.rmtree(rollback)
+            swapped = True
+            yield
         except Exception:
-            if not destination.exists() and rollback.exists():
+            if swapped:
+                if destination.exists():
+                    shutil.rmtree(destination, ignore_errors=True)
+                if rollback.exists():
+                    os.replace(rollback, destination)
+            elif not destination.exists() and rollback.exists():
                 os.replace(rollback, destination)
             raise
         finally:

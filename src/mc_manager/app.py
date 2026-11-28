@@ -314,6 +314,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         )
 
+    async def build_resource_pack_import(
+        resource_pack_path: Path | None,
+        fields: dict[str, str],
+    ) -> tuple[ResourcePackImport | None, tuple[str, str] | None]:
+        if resource_pack_path is None:
+            return None, None
+        if resolved_settings.resource_pack_base_url is None:
+            raise ValidationError(
+                "resource_pack_base_url_missing",
+                "后端未配置资源包公网地址, 暂时不能上传客户端资源包",
+            )
+        if resource_pack_path.stat().st_size > resolved_settings.max_resource_pack_bytes:
+            raise ValidationError("resource_pack_too_large", "客户端资源包不能超过 250 MiB")
+        submitted_filename = fields.get("resource_pack_filename", "")
+        filename = Path(submitted_filename.replace("\\", "/")).name
+        if not SAFE_RESOURCE_NAME.fullmatch(filename):
+            filename = "resources.zip"
+        sha256, sha1 = await to_thread.run_sync(_file_digests, resource_pack_path)
+        prompt = fields.get("resource_pack_prompt", "").strip() or None
+        if prompt is not None and len(prompt) > 256:
+            raise ValidationError(
+                "resource_pack_prompt_too_long", "资源包提示不能超过 256 个字符"
+            )
+        return (
+            ResourcePackImport(
+                path=resource_pack_path,
+                filename=filename,
+                sha1=sha1,
+                sha256=sha256,
+                size_bytes=resource_pack_path.stat().st_size,
+                required=_parse_form_bool(fields.get("resource_pack_required"), False),
+                prompt=prompt,
+            ),
+            (filename, sha256),
+        )
+
     async def import_saved_map(
         map_path: Path,
         resource_pack_path: Path | None,
@@ -346,36 +382,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "无法从 level.dat 读取 Minecraft 版本",
             )
 
-        resource_pack_import: ResourcePackImport | None = None
-        resource_pack_digest: tuple[str, str] | None = None
-        if resource_pack_path is not None:
-            if resolved_settings.resource_pack_base_url is None:
-                raise ValidationError(
-                    "resource_pack_base_url_missing",
-                    "后端未配置资源包公网地址, 暂时不能上传客户端资源包",
-                )
-            if resource_pack_path.stat().st_size > resolved_settings.max_resource_pack_bytes:
-                raise ValidationError("resource_pack_too_large", "客户端资源包不能超过 250 MiB")
-            submitted_filename = fields.get("resource_pack_filename", "")
-            filename = Path(submitted_filename.replace("\\", "/")).name
-            if not SAFE_RESOURCE_NAME.fullmatch(filename):
-                filename = "resources.zip"
-            sha256, sha1 = await to_thread.run_sync(_file_digests, resource_pack_path)
-            resource_pack_digest = (filename, sha256)
-            prompt = fields.get("resource_pack_prompt", "").strip() or None
-            if prompt is not None and len(prompt) > 256:
-                raise ValidationError(
-                    "resource_pack_prompt_too_long", "资源包提示不能超过 256 个字符"
-                )
-            resource_pack_import = ResourcePackImport(
-                path=resource_pack_path,
-                filename=filename,
-                sha1=sha1,
-                sha256=sha256,
-                size_bytes=resource_pack_path.stat().st_size,
-                required=_parse_form_bool(fields.get("resource_pack_required"), False),
-                prompt=prompt,
-            )
+        resource_pack_import, resource_pack_digest = await build_resource_pack_import(
+            resource_pack_path, fields
+        )
 
         try:
             java_major = required_java_major(fields["mc_version"])
@@ -421,6 +430,96 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             server_settings.model_dump(mode="json", exclude_none=True),
         )
 
+    def _check_replaceable_map(session: Session, map_id: int) -> MapRecord:
+        record = session.get(MapRecord, map_id)
+        if record is None:
+            raise NotFoundError("map_not_found", "仓库地图不存在")
+        if record.state != ResourceState.READY:
+            raise ConflictError("map_not_ready", "地图尚未准备完成, 不能覆盖")
+        if record.source_type != MapSourceType.UPLOADED:
+            raise ValidationError("map_not_uploaded", "自然生成模板不支持上传覆盖地图文件")
+        creating = session.scalar(
+            select(TaskRecord.task_id)
+            .where(
+                TaskRecord.map_id == map_id,
+                TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+        if creating is not None:
+            raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再更新")
+        return record
+
+    async def replace_saved_map(
+        map_id: int,
+        map_path: Path,
+        resource_pack_path: Path | None,
+        fields: dict[str, str],
+        *,
+        keep_resource_pack: bool = True,
+    ) -> MapRecord:
+        with database.session_factory() as session:
+            existing = _check_replaceable_map(session, map_id)
+            existing_mc_version = existing.mc_version
+            existing_paper_build = existing.paper_build
+            existing_paper_url = existing.paper_url
+            existing_paper_sha256 = existing.paper_sha256
+
+        detected_version = await to_thread.run_sync(
+            read_minecraft_version_from_zip, map_path
+        )
+        submitted_version = fields.get("mc_version", "").strip()
+        if detected_version and submitted_version and detected_version != submitted_version:
+            raise ValidationError(
+                "mc_version_mismatch",
+                f"level.dat 显示版本为 {detected_version}, 与填写的 {submitted_version} 不一致",
+            )
+        mc_version = detected_version or submitted_version
+        if not mc_version:
+            raise ValidationError(
+                "mc_version_required",
+                "无法从 level.dat 读取 Minecraft 版本",
+            )
+        try:
+            java_major = required_java_major(mc_version)
+        except ValueError as error:
+            raise ValidationError("mc_version_unsupported", str(error)) from error
+
+        resource_pack_import, _ = await build_resource_pack_import(
+            resource_pack_path, fields
+        )
+
+        requested_paper_build = fields.get("paper_build", "").strip()
+        paper_url = fields.get("paper_url", "").strip() or None
+        paper_sha256 = fields.get("paper_sha256", "").strip() or None
+        if requested_paper_build or paper_url or paper_sha256:
+            paper_build = await resolve_paper_build(
+                mc_version, requested_paper_build or None, paper_url
+            )
+        elif mc_version == existing_mc_version:
+            paper_build = existing_paper_build
+            paper_url = existing_paper_url
+            paper_sha256 = existing_paper_sha256
+        else:
+            paper_build = await resolve_paper_build(mc_version, None, None)
+
+        submitted_name = fields.get("name", "").strip()
+        return await to_thread.run_sync(
+            _replace_map,
+            database,
+            maps,
+            map_id,
+            map_path,
+            mc_version,
+            paper_build,
+            java_major,
+            paper_url,
+            paper_sha256,
+            submitted_name or None,
+            resource_pack_import,
+            keep_resource_pack,
+        )
+
     @app.post("/api/uploads/{upload_id}", status_code=201)
     async def create_chunked_upload(
         upload_id: str,
@@ -445,6 +544,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not all(isinstance(key, str) for key in raw_payload):
             raise ValidationError("upload_metadata_invalid", "上传元数据格式无效")
         metadata = cast(dict[str, object], raw_payload)
+        replace_map_id = metadata.get("replace_map_id")
+        if (
+            isinstance(replace_map_id, int)
+            and not isinstance(replace_map_id, bool)
+            and replace_map_id > 0
+        ):
+            def _validate_target() -> None:
+                with database.session_factory() as session:
+                    _check_replaceable_map(session, replace_map_id)
+
+            await to_thread.run_sync(_validate_target)
         chunk_size, completed = await to_thread.run_sync(
             chunked_uploads.create, upload_id, metadata
         )
@@ -521,12 +631,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "server_settings",
                 }
             }
-            record = await import_saved_map(
-                completed.map_path,
-                completed.resource_pack_path,
-                fields,
-                f"chunked-upload:{normalized_upload_id}",
-            )
+            replace_map_id = completed.metadata.get("replace_map_id")
+            if isinstance(replace_map_id, int) and not isinstance(replace_map_id, bool):
+                keep_resource_pack = bool(completed.metadata.get("keep_resource_pack", True))
+                record = await replace_saved_map(
+                    replace_map_id,
+                    completed.map_path,
+                    completed.resource_pack_path,
+                    fields,
+                    keep_resource_pack=keep_resource_pack,
+                )
+            else:
+                record = await import_saved_map(
+                    completed.map_path,
+                    completed.resource_pack_path,
+                    fields,
+                    f"chunked-upload:{normalized_upload_id}",
+                )
             result = UploadResult(
                 map_id=record.map_id,
                 name=record.name,
@@ -544,11 +665,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await to_thread.run_sync(chunked_uploads.cancel, upload_id)
         return Response(status_code=204)
 
-    @app.post("/api/maps", response_model=UploadResult, status_code=201)
-    async def upload_map(
+    async def receive_multipart_map_upload(
         request: Request,
-        idempotency_key: IdempotencyKey = None,
-    ) -> UploadResult:
+    ) -> tuple[Path, Path, Path | None, dict[str, str], Any]:
         form = await request.form(max_files=256, max_fields=32, max_part_size=1024 * 1024)
         map_upload: UploadFile | None = None
         resource_pack_upload: UploadFile | None = None
@@ -611,7 +730,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     min(remaining, resolved_settings.max_resource_pack_bytes),
                 )
                 fields["resource_pack_filename"] = filename
+            return upload_dir, map_path, resource_pack_path, fields, form
+        except BaseException:
+            await to_thread.run_sync(_remove_tree, upload_dir)
+            await form.close()
+            raise
 
+    @app.post("/api/maps", response_model=UploadResult, status_code=201)
+    async def upload_map(
+        request: Request,
+        idempotency_key: IdempotencyKey = None,
+    ) -> UploadResult:
+        upload_dir, map_path, resource_pack_path, fields, form = (
+            await receive_multipart_map_upload(request)
+        )
+        try:
             record = await import_saved_map(
                 map_path, resource_pack_path, fields, idempotency_key
             )
@@ -619,6 +752,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 map_id=record.map_id,
                 name=record.name,
                 mc_version=record.mc_version,
+            )
+        finally:
+            await to_thread.run_sync(_remove_tree, upload_dir)
+            await form.close()
+
+    @app.put("/api/maps/{map_id}", response_model=MapView)
+    async def replace_map(
+        map_id: int,
+        request: Request,
+    ) -> MapRecord:
+        upload_dir, map_path, resource_pack_path, fields, form = (
+            await receive_multipart_map_upload(request)
+        )
+        try:
+            keep_resource_pack = _parse_form_bool(fields.get("keep_resource_pack"), True)
+            return await replace_saved_map(
+                map_id,
+                map_path,
+                resource_pack_path,
+                fields,
+                keep_resource_pack=keep_resource_pack,
             )
         finally:
             await to_thread.run_sync(_remove_tree, upload_dir)
@@ -1407,6 +1561,59 @@ def _create_generated_map(
                     failed.state = ResourceState.FAILED
                     session.commit()
                 raise
+
+
+def _replace_map(
+    database: Database,
+    maps: MapService,
+    map_id: int,
+    map_path: Path,
+    mc_version: str,
+    paper_build: str,
+    java_major: int,
+    paper_url: str | None,
+    paper_sha256: str | None,
+    name: str | None,
+    resource_pack: ResourcePackImport | None,
+    keep_resource_pack: bool,
+) -> MapRecord:
+    lock_path = maps.storage.staging_root / f"map-replace-{map_id}.lock"
+    with lock_path.open("a", encoding="utf-8") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ConflictError(
+                "map_replace_in_progress", "该地图正在更新中, 请稍后重试"
+            ) from error
+        with database.session_factory() as session:
+            if database.engine.dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            record = session.get(MapRecord, map_id)
+            if record is None:
+                raise NotFoundError("map_not_found", "仓库地图不存在")
+            creating = session.scalar(
+                select(TaskRecord.task_id)
+                .where(
+                    TaskRecord.map_id == map_id,
+                    TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                )
+                .limit(1)
+            )
+            if creating is not None:
+                raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再更新")
+            return maps.replace_import(
+                session,
+                record,
+                archive_path=map_path,
+                mc_version=mc_version,
+                paper_build=paper_build,
+                java_major=java_major,
+                paper_url=paper_url,
+                paper_sha256=paper_sha256,
+                name=name,
+                resource_pack=resource_pack,
+                keep_resource_pack=keep_resource_pack,
+            )
 
 
 app = create_app()
