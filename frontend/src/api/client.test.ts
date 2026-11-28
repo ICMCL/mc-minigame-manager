@@ -314,4 +314,26 @@ describe('API client', () => {
     expect(putCount).toBeLessThanOrEqual(4)
     expect(abortedWorkers).toBe(putCount - 1)
   })
+
+  it('sends replace_map_id and keep_resource_pack when replacing an existing map', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ upload_id: 'u1', chunk_size: 1024, completed: false }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(response({ map_id: 5, name: 'Arena', mc_version: '1.21.4' }, 200))
+
+    const progress = vi.fn()
+    const result = await api.replaceMap(5, {
+      mapFile: new File(['world-v2'], 'arena-v2.zip', { lastModified: 2 }),
+      keepResourcePack: false,
+    }, progress)
+
+    expect(result).toEqual({ map_id: 5, name: 'Arena', mc_version: '1.21.4' })
+    const initBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+    expect(initBody).toMatchObject({
+      replace_map_id: 5,
+      keep_resource_pack: false,
+      map_size: 8,
+    })
+    expect(progress).toHaveBeenCalledWith(1)
+  })
 })

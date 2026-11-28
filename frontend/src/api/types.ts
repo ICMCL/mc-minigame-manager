@@ -167,6 +167,18 @@ export interface MapUploadInput {
   signal?: AbortSignal
 }
 
+export interface MapReplaceInput {
+  mapFile: File
+  keepResourcePack?: boolean
+  paperBuild?: string
+  resourcePack?: File
+  resourcePackRequired?: boolean
+  resourcePackPrompt?: string
+  paperUrl?: string
+  paperSha256?: string
+  signal?: AbortSignal
+}
+
 export interface GenerateMapInput {
   name: string
   mc_version: string

@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 RESTORE_PATTERN = re.compile(
     r"^\.restore-game-(?P<game_id>\d+)-[^/]+-(?P<kind>new|old)-[0-9a-f]{32}\.tmp$"
 )
+REPLACE_MAP_PATTERN = re.compile(
+    r"^\.replace-map-(?P<map_id>\d+)-(?P<kind>new|old)-[0-9a-f]{32}\.tmp$"
+)
 DELETE_MAP_PATTERN = re.compile(r"^\.delete-map-(?P<map_id>\d+)-[0-9a-f]{32}\.tmp$")
 DELETE_GAME_PATTERN = re.compile(
     r"^\.delete-game-(?P<game_id>\d+)-[0-9a-f]{32}\.tmp$"
@@ -122,6 +125,29 @@ class Reconciler:
                 path.replace(destination)
                 continue
             shutil.rmtree(path, ignore_errors=True)
+
+        replace_map_directories: list[tuple[Path, re.Match[str]]] = []
+        for path in self.settings.map_root.iterdir():
+            if not path.is_dir():
+                continue
+            match = REPLACE_MAP_PATTERN.fullmatch(path.name)
+            if match is not None:
+                replace_map_directories.append((path, match))
+        replace_map_directories.sort(key=lambda item: item[1].group("kind") != "old")
+        for path_value, match_value in replace_map_directories:
+            map_id = int(match_value.group("map_id"))
+            destination = map_paths.get(map_id)
+            if (
+                match_value.group("kind") == "old"
+                and destination is not None
+                and not destination.exists()
+            ):
+                logger.warning(
+                    "Recovering interrupted map replacement for map %s", map_id
+                )
+                path_value.replace(destination)
+                continue
+            shutil.rmtree(path_value, ignore_errors=True)
 
         self._recover_delete_directories(
             self.settings.map_root,
