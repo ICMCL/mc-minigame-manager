@@ -378,7 +378,7 @@ Podman 容器使用：
 - 只读容器根；
 - 临时 `/tmp`；
 - CPU、内存和 PID 限制；
-- 仅绑定 `127.0.0.1:<port>`；
+- 将分配的 TCP 游戏端口发布到 `[::]:<port>`，供 IPv4 和 IPv6 直连，容器内仍为 `25565`；
 - restart policy `no`。
 
 当前 registry 配置优先 DaoCloud、再尝试 1ms、最后访问 Docker Hub。USTC Docker Hub 缓存已暂停。生产镜像应固定 digest。

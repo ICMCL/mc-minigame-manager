@@ -111,7 +111,7 @@ class PodmanRuntime(RuntimeBackend):
                 "--workdir",
                 "/data",
                 "--publish",
-                f"127.0.0.1:{spec.port}:25565/tcp",
+                f"[::]:{spec.port}:25565/tcp",
                 "--volume",
                 f"{spec.game_path}:/data:rw",
                 "--volume",
