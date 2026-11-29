@@ -52,9 +52,9 @@ def test_podman_start_uses_rootless_safe_flags(tmp_path: Path) -> None:
     )
     assert runtime.start(spec) == "container-id"
     run = next(command for command in runtime.commands if command[0] == "run")
-    assert run[
-        run.index("--publish") : run.index("--publish") + 2
-    ] == ["--publish", "127.0.0.1:30000:25565/tcp"]
+    assert [
+        run[index + 1] for index, argument in enumerate(run) if argument == "--publish"
+    ] == ["[::]:30000:25565/tcp"]
     assert run[run.index("--port") + 1] == "25565"
     assert "--read-only" in run
     assert "--cap-drop" in run and "ALL" in run
