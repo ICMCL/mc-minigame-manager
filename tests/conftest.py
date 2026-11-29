@@ -13,6 +13,13 @@ from mc_manager.runtime.fake import FakeRuntime
 from mc_manager.worker import Worker
 
 
+@pytest.fixture(autouse=True)
+def game_started_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "config" / "hooks" / "game_started.py"
+    monkeypatch.setattr("mc_manager.services.hooks.GAME_STARTED_HOOK", path)
+    return path
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(

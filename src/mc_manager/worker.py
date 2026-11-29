@@ -29,6 +29,7 @@ from mc_manager.runtime.base import RuntimeSpec
 from mc_manager.schemas import GameServerSettings
 from mc_manager.services.artifacts import ArtifactManager
 from mc_manager.services.backups import BackupService
+from mc_manager.services.hooks import run_game_started_hook
 from mc_manager.services.ports import PortService
 from mc_manager.services.server_properties import (
     PAPER_PERMISSION_PROPERTIES,
@@ -296,6 +297,13 @@ class Worker:
                 task,
                 {"game_id": game.game_id, "port": run.port},
             )
+            game_name = game.name
+            port = run.port
+            mc_version = game.map.mc_version
+
+        run_game_started_hook(
+            self.settings, game_name=game_name, port=port, mc_version=mc_version
+        )
 
     def _process_stop(self, task_id: str) -> None:
         with self.database.session_factory.begin() as session:

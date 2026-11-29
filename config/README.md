@@ -42,3 +42,49 @@ frps Token 直接填写在各自配置的 `auth.token` 中，因此所有 `frpc*
 `MC_DEFAULT_OPERATORS_JSON` 配置所有游戏的默认 4 级 OP 名单，格式为
 `{"Java玩家名":"正版UUID"}`。Worker 会在每次启动 Paper 前合并名单，不会删除地图已有
 管理员。玩家改名后应更新键名，UUID 保持不变。
+
+## 私有启动推送
+
+### 快速接入
+
+1. 在项目根目录复制 [最小示例](../deploy/hooks/game_started.py.example)，不覆盖已有脚本：
+```bash
+mkdir -p config/hooks
+cp -n deploy/hooks/game_started.py.example config/hooks/game_started.py
+```
+
+2. 修改私有副本里的示例地址 `https://boardcast.com/api`，或替换成自己的推送逻辑。
+   示例只读取 JSON 再 POST，无需 Token，也无需额外安装依赖。
+3. 生产环境运行 `sudo bash scripts/install-wsl.sh` 同步，自动设置部署副本的权限，
+   不需要手动 `chmod`；本地开发直接从项目根目录启动 Worker。
+
+`config/hooks/` 被 Git 忽略。真实目标和消息格式只放私有副本，不修改公开示例，也不要用
+`git add -f` 提交。修改后重新安装同步；删除本地脚本后重新安装即可停用。
+
+### 协议说明
+
+唯一入口是 `config/hooks/game_started.py`。Paper 就绪、启动状态事务提交后，Worker 使用
+自身 Python 解释器执行脚本，通过 UTF-8 stdin 传入：
+```json
+{"game_name":"Arena","port":31002,"mc_version":"26.3"}
+```
+
+- `port` 是本地分配端口；若需要 FRP 公网映射，在脚本内转换。
+- 脚本继承 Worker 环境；`MC_API_TOKEN` 以实际加载的配置为准，未配置时不传入。
+- 脚本不存在就跳过，启动失败或提前取消不调用。
+- 非零退出、执行错误或 10 秒超时只记录错误类型或退出码，不影响游戏、不弹提示、不重试。
+- stdout/stderr 不进入日志，避免泄露私有信息；脚本出错应抛异常或非零退出。
+- 同步等待最多 10 秒，不占数据库事务；示例 HTTP 超时为 5 秒。
+
+安装脚本单独部署到 `/opt/mc-manager/config/hooks/game_started.py`，自动设置部署目录
+`0700`、脚本 `0600`，仅 Worker 和 root 可读；不修改工作区 hook 目录和文件的权限。
+只接受普通文件，不允许源或部署路径使用符号链接；
+私有代码不会进入 Python 包。脚本以 Worker 权限运行，仍受 systemd 的只读系统保护，
+只能放受信任的本机代码。
+
+手动测试（会真实发起 POST，先替换示例地址）：
+```bash
+printf '%s\n' '{"game_name":"Arena","port":31002,"mc_version":"26.3"}' \
+  | .venv/bin/python config/hooks/game_started.py
+```
+手动执行不读取环境文件；自定义鉴权所需 Token 应在本机安全提供，不写进命令示例或公开日志。

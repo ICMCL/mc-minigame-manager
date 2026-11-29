@@ -1,0 +1,8 @@
+import json
+import sys
+
+import httpx
+
+event = json.load(sys.stdin)
+response = httpx.post("https://boardcast.com/api", json=event, timeout=5)
+response.raise_for_status()

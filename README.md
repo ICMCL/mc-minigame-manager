@@ -28,10 +28,12 @@ mc-minigame-manager/
 │   ├── README.md                # 配置初始化、部署和迁移说明
 │   ├── mc-manager.env           # 实际后端配置（生成后被 Git 忽略）
 │   ├── frpc.toml                # 前端地址对应的主 frpc 配置（被 Git 忽略）
-│   └── frpc-*.toml              # 可选的额外 frpc 配置，每个运行独立进程
+│   ├── frpc-*.toml              # 可选的额外 frpc 配置，每个运行独立进程
+│   └── hooks/game_started.py    # 可选的私有启动推送脚本（被 Git 忽略）
 ├── deploy/                      # 生产部署模板
 │   ├── containers/              # rootless Podman/容器源配置
 │   ├── frp/                     # 可提交的 frpc.toml.example
+│   ├── hooks/                   # 可提交的启动 hook 示例，仅含虚构目标
 │   ├── sysctl/                  # rootless Podman 所需内核参数
 │   ├── systemd/                 # API、Worker、迁移和 frpc 服务单元
 │   ├── windows/                 # Windows 任务计划程序启动脚本
@@ -144,6 +146,16 @@ MC_RESOURCE_PACK_BASE_URL=https://packs.example.com
 仅重启 API 不会修复权限。手工导入的游戏还需保证子目录可供共享组遍历、日志文件可读。
 接口 `GET /api/games/{game_id}/logs?tail=500` 使用现有管理鉴权，`tail` 范围为 1–1000，
 每次最多读取末尾 256 KiB；返回 `lines`、`available` 和 `truncated`，不跟随符号链接。
+
+### 私有启动 hook
+
+Paper 就绪后，Worker 执行可选的 `config/hooks/game_started.py`，通过 stdin JSON 传入
+游戏名、端口和版本；脚本不存在就跳过，失败或超过 10 秒仅记录日志，不影响游戏。
+私有脚本被 Git 忽略，推送目标和格式不进入仓库。
+
+复制 [最小示例](deploy/hooks/game_started.py.example)、修改接口、运行安装脚本即可接入。
+安装时自动同步并限制权限，删除本地脚本后重新安装即可停用。
+具体操作和输入协议见 [快速接入](config/README.md#快速接入)。
 
 质量检查：
 ```bash

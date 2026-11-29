@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -10,6 +11,7 @@ import nbtlib
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from ruamel.yaml import YAML
 from sqlalchemy import event
 from starlette.datastructures import FormData, State
@@ -533,6 +535,107 @@ def test_each_game_has_its_own_id_and_files(
     games = client.get("/api/games").json()
     assert {game["game_id"] for game in games} == {first, second}
     assert {game["map_id"] for game in games} == {map_id}
+
+
+@pytest.mark.parametrize("hook_fails", [False, True])
+def test_start_runs_hook_only_after_committing_ready_state(
+    app_client: tuple[TestClient, Worker, FakeRuntime],
+    map_zip: bytes,
+    upload_map,
+    monkeypatch: pytest.MonkeyPatch,
+    game_started_hook: Path,
+    hook_fails: bool,
+) -> None:
+    client, worker, runtime = app_client
+    map_id = upload_map(client, map_zip)
+    game_id = create_ready_game(client, worker, map_id)
+    worker.settings.api_token = SecretStr("test-token")
+    client.headers["Authorization"] = "Bearer test-token"
+    game_started_hook.parent.mkdir(parents=True)
+    game_started_hook.touch()
+    events: list[dict] = []
+    wait_ready = runtime.wait_ready
+
+    def checked_wait_ready(run_id: str, port: int, timeout_seconds: int) -> bool:
+        assert events == []
+        return wait_ready(run_id, port, timeout_seconds)
+
+    monkeypatch.setattr(runtime, "wait_ready", checked_wait_ready)
+    start = client.post(
+        "/api/start",
+        json={"game_id": game_id, "port": 31002},
+        headers={"Idempotency-Key": "hook-start"},
+    )
+    assert start.status_code == 202
+    assert events == []
+    task_id = start.json()["task_id"]
+
+    def handle(command, **kwargs):
+        event = json.loads(kwargs["input"])
+        events.append(event)
+        task = client.get(f"/api/tasks/{task_id}").json()
+        game = client.get(f"/api/games/{game_id}").json()
+        assert task["status"] == "succeeded"
+        assert task["result"] == {"game_id": game_id, "port": 31002}
+        assert game["runtime_state"] == "ready"
+        assert game["public_address"] == "play.example.com:41002"
+        assert event == {
+            "game_name": game["name"],
+            "port": 31002,
+            "mc_version": "1.20.4",
+        }
+        assert kwargs["env"]["MC_API_TOKEN"] == "test-token"
+        if hook_fails:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("mc_manager.services.hooks.subprocess.run", handle)
+    assert run_task(client, worker, task_id)["status"] == "succeeded"
+    duplicate = client.post(
+        "/api/start",
+        json={"game_id": game_id, "port": 31002},
+        headers={"Idempotency-Key": "hook-start"},
+    )
+    assert duplicate.json() == {
+        **start.json(),
+        "status": "succeeded",
+    }
+    assert not worker.run_once()
+    assert len(events) == 1
+    assert client.get(f"/api/games/{game_id}").json()["runtime_state"] == "ready"
+
+
+@pytest.mark.parametrize("canceled", [False, True])
+def test_failed_or_canceled_start_does_not_run_hook(
+    app_client: tuple[TestClient, Worker, FakeRuntime],
+    map_zip: bytes,
+    upload_map,
+    monkeypatch: pytest.MonkeyPatch,
+    game_started_hook: Path,
+    canceled: bool,
+) -> None:
+    client, worker, runtime = app_client
+    map_id = upload_map(client, map_zip)
+    game_id = create_ready_game(client, worker, map_id)
+    worker.settings.api_token = SecretStr("test-token")
+    client.headers["Authorization"] = "Bearer test-token"
+    game_started_hook.parent.mkdir(parents=True)
+    game_started_hook.touch()
+    start = client.post("/api/start", json={"game_id": game_id})
+    assert start.status_code == 202
+    if canceled:
+        with worker.database.session_factory.begin() as session:
+            run = session.query(RunRecord).filter_by(game_id=game_id).one()
+            run.desired_state = DesiredState.STOPPED
+    else:
+        monkeypatch.setattr(runtime, "wait_ready", lambda *args, **kwargs: False)
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("Failed or canceled starts must not run the hook")
+
+    monkeypatch.setattr("mc_manager.services.hooks.subprocess.run", unexpected_run)
+    task = run_task(client, worker, start.json()["task_id"])
+    assert task["status"] == ("canceled" if canceled else "failed")
 
 
 @pytest.mark.parametrize("throttle", [None, 1500])
