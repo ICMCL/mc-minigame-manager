@@ -301,6 +301,28 @@ fi
 install -d -o root -g root -m 0755 "$DEPLOYED_CONFIG_DIR"
 install -o root -g mcmanager -m 0640 \
   "$LOCAL_CONFIG_DIR/mc-manager.env" "$DEPLOYED_CONFIG_DIR/mc-manager.env"
+
+deploy_game_started_hook() {
+  local source_dir="$LOCAL_CONFIG_DIR/hooks"
+  local destination_dir="$DEPLOYED_CONFIG_DIR/hooks"
+  local source="$source_dir/game_started.py"
+  local destination="$destination_dir/game_started.py"
+  if [[ -L $source_dir || -L $destination_dir || -L $source || -L $destination ]] || \
+    [[ -e $source_dir && ! -d $source_dir ]] || \
+    [[ -e $destination_dir && ! -d $destination_dir ]] || \
+    [[ -e $source && ! -f $source ]] || [[ -e $destination && ! -f $destination ]]; then
+    echo "启动 hook 必须是 config/hooks/game_started.py 普通文件，不能使用符号链接。" >&2
+    return 1
+  fi
+  install -d -o mcmanager-worker -g mcmanager -m 0700 "$destination_dir"
+  if [[ -f $source ]]; then
+    install -o mcmanager-worker -g mcmanager -m 0600 "$source" "$destination"
+  else
+    rm -f -- "$destination"
+  fi
+}
+deploy_game_started_hook
+
 for config_file in "${frpc_config_files[@]}"; do
   install -o root -g frp -m 0640 \
     "$config_file" "$DEPLOYED_CONFIG_DIR/$(basename "$config_file")"
