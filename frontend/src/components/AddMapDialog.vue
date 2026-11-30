@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { computed, ref, watch } from 'vue'
 
 import { api, ApiError } from '../api/client'
 import type { PaperVersion, ServerSettings } from '../api/types'
+import { useMapUploadDialog } from '../composables/useMapUploadDialog'
 import { formatBytes } from '../utils/format'
 import MapRequirements from './MapRequirements.vue'
 import ServerSettingsFields from './ServerSettingsFields.vue'
@@ -11,31 +11,25 @@ import ServerSettingsFields from './ServerSettingsFields.vue'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; added: [mapId: number] }>()
 const mode = ref<'upload' | 'generated'>('upload')
-type UploadTarget = 'map' | 'resourcePack'
-const dragTarget = ref<UploadTarget | null>(null)
-const mapFile = ref<File | null>(null)
+const {
+  dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
+  paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy, error,
+  reset, pickZip, dragOver, dragLeave, dropZip, validatePaperArtifact, submitUpload, cancel,
+} = useMapUploadDialog({
+  confirmLeave: '地图仍在上传，离开将取消本次上传。确定继续吗？',
+  waitMessage: '服务器正在创建地图模板，请等待操作完成后再离开。',
+  failureMessage: '地图上传失败',
+  onClose: () => emit('close'),
+  onUploaded: (result) => emit('added', result.map_id),
+})
 const generatedName = ref('')
 const mcVersion = ref('')
 const versions = ref<PaperVersion[]>([])
 const versionsUnavailable = ref(false)
-const resourcePack = ref<File | null>(null)
-const resourcePackRequired = ref(false)
-const resourcePackPrompt = ref('')
-const paperBuild = ref('')
-const paperUrl = ref('')
-const paperSha256 = ref('')
-const artifactAdvanced = ref(false)
 const settingsOpen = ref(false)
 const uploadSettings = ref<ServerSettings>(emptySettings())
 const generatedSettings = ref<ServerSettings>(emptySettings())
-const progress = ref(0)
-const phase = ref<'idle' | 'uploading' | 'validating' | 'creating'>('idle')
-const error = ref('')
-const abortController = ref<AbortController | null>(null)
-const busy = computed(() => phase.value !== 'idle')
 const mapName = computed(() => mapFile.value?.name.replace(/\.zip$/i, '').trim() || 'Minecraft 地图')
-const maxUploadBytes = 2 * 1024 * 1024 * 1024
-const maxResourcePackBytes = 250 * 1024 * 1024
 
 function emptySettings(): ServerSettings {
   return { custom: {} }
@@ -44,24 +38,12 @@ function emptySettings(): ServerSettings {
 watch(() => props.open, async (open) => {
   if (!open) return
   mode.value = 'upload'
-  dragTarget.value = null
-  mapFile.value = null
+  reset()
   generatedName.value = ''
   mcVersion.value = ''
-  resourcePack.value = null
-  resourcePackRequired.value = false
-  resourcePackPrompt.value = ''
-  paperBuild.value = ''
-  paperUrl.value = ''
-  paperSha256.value = ''
-  artifactAdvanced.value = false
   settingsOpen.value = false
   uploadSettings.value = emptySettings()
   generatedSettings.value = emptySettings()
-  progress.value = 0
-  phase.value = 'idle'
-  error.value = ''
-  abortController.value = null
   versionsUnavailable.value = false
   try {
     versions.value = await api.paperVersions()
@@ -71,127 +53,6 @@ watch(() => props.open, async (open) => {
     versionsUnavailable.value = true
   }
 })
-
-function confirmUploadNavigation(event: BeforeUnloadEvent) {
-  if (!busy.value) return
-  event.preventDefault()
-  event.returnValue = ''
-}
-
-watch(busy, (active) => {
-  if (active) window.addEventListener('beforeunload', confirmUploadNavigation)
-  else window.removeEventListener('beforeunload', confirmUploadNavigation)
-})
-
-onBeforeRouteLeave(() => {
-  if (!busy.value) return true
-  if (phase.value !== 'uploading') {
-    window.alert('服务器正在创建地图模板，请等待操作完成后再离开。')
-    return false
-  }
-  if (!window.confirm('地图仍在上传，离开将取消本次上传。确定继续吗？')) return false
-  abortController.value?.abort()
-  return true
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('beforeunload', confirmUploadNavigation)
-  if (phase.value === 'uploading') abortController.value?.abort()
-})
-
-function selectZip(target: UploadTarget, files: FileList | null) {
-  const file = files?.[0]
-  if (busy.value || !file) return
-  const label = target === 'map' ? '地图' : '玩家资源包'
-  if (files.length !== 1 || !/\.zip$/i.test(file.name)) {
-    error.value = `请为${label}选择一个 ZIP 文件`
-    return
-  }
-  if (target === 'map') mapFile.value = file
-  else resourcePack.value = file
-  error.value = ''
-}
-
-function pickZip(event: Event, target: UploadTarget) {
-  const input = event.currentTarget as HTMLInputElement
-  selectZip(target, input.files)
-  input.value = ''
-}
-
-function dragOver(event: DragEvent, target: UploadTarget | null = null) {
-  const transfer = event.dataTransfer
-  if (!transfer?.types.includes('Files')) return
-  event.preventDefault()
-  dragTarget.value = busy.value ? null : target
-  transfer.dropEffect = dragTarget.value ? 'copy' : 'none'
-}
-
-function dragLeave(event: DragEvent) {
-  const zone = event.currentTarget as HTMLElement
-  if (!(event.relatedTarget instanceof Node) || !zone.contains(event.relatedTarget)) dragTarget.value = null
-}
-
-function dropZip(event: DragEvent, target?: UploadTarget) {
-  dragTarget.value = null
-  const transfer = event.dataTransfer
-  if (!transfer?.files.length && !transfer?.types.includes('Files')) return
-  event.preventDefault()
-  if (target && transfer) selectZip(target, transfer.files)
-}
-
-function validatePaperArtifact(): boolean {
-  if (Boolean(paperUrl.value.trim()) !== Boolean(paperSha256.value.trim())) {
-    error.value = 'Paper URL 和 SHA-256 必须同时填写'
-    return false
-  }
-  if (paperSha256.value && !/^[a-fA-F0-9]{64}$/.test(paperSha256.value.trim())) {
-    error.value = 'Paper SHA-256 必须是 64 位十六进制'
-    return false
-  }
-  return true
-}
-
-async function submitUpload() {
-  if (!mapFile.value) return
-  if (resourcePack.value && resourcePack.value.size > maxResourcePackBytes) {
-    error.value = '玩家资源包不能超过 250 MiB'
-    return
-  }
-  if (mapFile.value.size + (resourcePack.value?.size ?? 0) > maxUploadBytes) {
-    error.value = '地图和资源文件总大小不能超过 2 GiB'
-    return
-  }
-  if (!validatePaperArtifact()) return
-  error.value = ''
-  phase.value = 'uploading'
-  abortController.value = new AbortController()
-  try {
-    const result = await api.uploadMap({
-      mapFile: mapFile.value,
-      name: mapName.value,
-      paperBuild: paperBuild.value.trim() || undefined,
-      resourcePack: resourcePack.value ?? undefined,
-      resourcePackRequired: resourcePackRequired.value,
-      resourcePackPrompt: resourcePackPrompt.value.trim() || undefined,
-      paperUrl: paperUrl.value.trim() || undefined,
-      paperSha256: paperSha256.value.trim() || undefined,
-      serverSettings: uploadSettings.value,
-      signal: abortController.value.signal,
-    }, (value) => {
-      progress.value = value
-      if (value >= 1) phase.value = 'validating'
-    })
-    phase.value = 'idle'
-    emit('added', result.map_id)
-  } catch (reason) {
-    error.value = reason instanceof ApiError && reason.code === 'upload_canceled'
-      ? ''
-      : reason instanceof ApiError ? reason.message : '地图上传失败'
-    phase.value = 'idle'
-  } finally {
-    abortController.value = null
-  }
-}
 
 async function submitGenerated() {
   if (!generatedName.value.trim() || !mcVersion.value.trim() || !validatePaperArtifact()) return
@@ -216,13 +77,13 @@ async function submitGenerated() {
 
 async function submit() {
   if (busy.value) return
-  if (mode.value === 'upload') await submitUpload()
-  else await submitGenerated()
-}
-
-function cancel() {
-  if (phase.value === 'uploading') abortController.value?.abort()
-  else if (!busy.value) emit('close')
+  if (mode.value === 'upload') {
+    await submitUpload((files, onProgress) => api.uploadMap({
+      ...files, name: mapName.value, serverSettings: uploadSettings.value,
+    }, onProgress))
+  } else {
+    await submitGenerated()
+  }
 }
 </script>
 
