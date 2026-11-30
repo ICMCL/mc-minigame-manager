@@ -68,3 +68,4 @@ warn_required_dynamic_aliases = true
 [tool.pyright]
 typeCheckingMode = "basic"
 strict = ["src"]
+ignore = ["var/diagnostics"]

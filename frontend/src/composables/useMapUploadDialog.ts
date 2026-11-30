@@ -14,6 +14,7 @@ export function useMapUploadDialog(options: {
   confirmLeave: string
   waitMessage: string
   failureMessage: string
+  onMapSelected?: (file: File) => void
   onClose: () => void
   onUploaded: (result: MapUploadResult) => void
 }) {
@@ -83,8 +84,10 @@ export function useMapUploadDialog(options: {
       error.value = `请为${label}选择一个 ZIP 文件`
       return
     }
-    if (target === 'map') mapFile.value = file
-    else resourcePack.value = file
+    if (target === 'map') {
+      mapFile.value = file
+      options.onMapSelected?.(file)
+    } else resourcePack.value = file
     error.value = ''
   }
 

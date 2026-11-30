@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from sqlalchemy import (
     JSON,
@@ -40,11 +40,14 @@ def utcnow() -> datetime:
 
 
 def enum_type(enum_class: type[EnumT], name: str) -> SAEnum:
+    def values(members: type[Enum]) -> list[str]:
+        return [member.value for member in members]
+
     return SAEnum(
         enum_class,
         name=name,
         native_enum=False,
-        values_callable=lambda members: [member.value for member in members],
+        values_callable=values,
         validate_strings=True,
     )
 
@@ -93,7 +96,7 @@ class MapRecord(Base):
     @property
     def resource_pack(self) -> dict[str, Any] | None:
         value = self.extra_metadata.get("resource_pack")
-        return value if isinstance(value, dict) else None
+        return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
 class GameRecord(Base):

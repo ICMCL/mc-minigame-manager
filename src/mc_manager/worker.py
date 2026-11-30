@@ -329,7 +329,7 @@ class Worker:
             )
             session.commit()
         if backup is not None:
-            self._collect_backup_garbage()
+            self.collect_backup_garbage()
 
     def _process_load(self, task_id: str) -> None:
         with self.database.session_factory() as session:
@@ -385,7 +385,7 @@ class Worker:
                 },
             )
             session.commit()
-        self._collect_backup_garbage()
+        self.collect_backup_garbage()
 
     def _fail(self, task_id: str, error: Exception) -> None:
         public_code, public_message = self._public_error(error)
@@ -441,7 +441,7 @@ class Worker:
             return "storage_error", "存储操作失败, 请查看服务日志"
         return "task_failed", "任务执行失败, 请查看服务日志"
 
-    def _collect_backup_garbage(self) -> None:
+    def collect_backup_garbage(self) -> None:
         with self.database.session_factory.begin() as session:
             self.backups.collect_garbage(session)
 
@@ -514,7 +514,7 @@ def main() -> None:
             if not worker.run_once():
                 now = time.monotonic()
                 if now - last_gc >= 60:
-                    worker._collect_backup_garbage()
+                    worker.collect_backup_garbage()
                     last_gc = now
                 time.sleep(settings.worker_poll_seconds)
     except KeyboardInterrupt:

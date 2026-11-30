@@ -171,7 +171,7 @@ class GameView(ApiModel):
     runtime_state: ObservedState | None = None
     port: int | None = None
     public_address: str | None = None
-    backups: list[BackupView] = Field(default_factory=list)
+    backups: list[BackupView] = Field(default_factory=list[BackupView])
     server_settings: ServerSettings
 
 

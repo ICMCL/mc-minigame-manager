@@ -101,14 +101,53 @@ class Reconciler:
                 for record in session.scalars(select(GameRecord)).all()
             }
 
-        self._recover_swap_directories(
-            self.settings.game_root, RESTORE_PATTERN, "game_id", game_paths,
-            "Recovering interrupted backup restore for game %s",
-        )
-        self._recover_swap_directories(
-            self.settings.map_root, REPLACE_MAP_PATTERN, "map_id", map_paths,
-            "Recovering interrupted map replacement for map %s",
-        )
+        restore_directories: list[tuple[Path, re.Match[str]]] = []
+        for path in self.settings.game_root.iterdir():
+            if not path.is_dir():
+                continue
+            match = RESTORE_PATTERN.fullmatch(path.name)
+            if match is not None:
+                restore_directories.append((path, match))
+        restore_directories.sort(key=lambda item: item[1].group("kind") != "old")
+        for path_value, match_value in restore_directories:
+            path = path_value
+            match = match_value
+            game_id = int(match.group("game_id"))
+            destination = game_paths.get(game_id)
+            if (
+                match.group("kind") == "old"
+                and destination is not None
+                and not destination.exists()
+            ):
+                logger.warning(
+                    "Recovering interrupted backup restore for game %s", game_id
+                )
+                path.replace(destination)
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+
+        replace_map_directories: list[tuple[Path, re.Match[str]]] = []
+        for path in self.settings.map_root.iterdir():
+            if not path.is_dir():
+                continue
+            match = REPLACE_MAP_PATTERN.fullmatch(path.name)
+            if match is not None:
+                replace_map_directories.append((path, match))
+        replace_map_directories.sort(key=lambda item: item[1].group("kind") != "old")
+        for path_value, match_value in replace_map_directories:
+            map_id = int(match_value.group("map_id"))
+            destination = map_paths.get(map_id)
+            if (
+                match_value.group("kind") == "old"
+                and destination is not None
+                and not destination.exists()
+            ):
+                logger.warning(
+                    "Recovering interrupted map replacement for map %s", map_id
+                )
+                path_value.replace(destination)
+                continue
+            shutil.rmtree(path_value, ignore_errors=True)
 
         self._recover_delete_directories(
             self.settings.map_root,
@@ -152,33 +191,6 @@ class Reconciler:
         backups = BackupService(self.settings, storage)
         with self.database.session_factory.begin() as session:
             backups.collect_garbage(session)
-
-    @staticmethod
-    def _recover_swap_directories(
-        root: Path,
-        pattern: re.Pattern[str],
-        identifier_group: str,
-        destinations: dict[int, Path],
-        recovery_message: str,
-    ) -> None:
-        directories = [
-            (path, match)
-            for path in root.iterdir()
-            if path.is_dir() and (match := pattern.fullmatch(path.name))
-        ]
-        directories.sort(key=lambda item: item[1].group("kind") != "old")
-        for path, match in directories:
-            identifier = int(match.group(identifier_group))
-            destination = destinations.get(identifier)
-            if (
-                match.group("kind") == "old"
-                and destination is not None
-                and not destination.exists()
-            ):
-                logger.warning(recovery_message, identifier)
-                path.replace(destination)
-            else:
-                shutil.rmtree(path, ignore_errors=True)
 
     @staticmethod
     def _recover_delete_directories(

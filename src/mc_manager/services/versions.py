@@ -4,6 +4,7 @@ import logging
 import re
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import Any, Protocol, TypeGuard, cast
 
 import nbtlib  # type: ignore[import-untyped]
 
@@ -43,11 +44,28 @@ def _level_dat_files(map_root: Path) -> list[Path]:
     )
 
 
+def _is_compound(value: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(value, dict)
+
+
+class _NBTFile(Protocol):
+    def parse(self, stream: io.BytesIO, /) -> object: ...
+
+
+class _NBTReader(Protocol):
+    File: _NBTFile
+
+    def load(self, path: Path, /) -> dict[str, Any]: ...
+
+
+_nbt = cast(_NBTReader, nbtlib)
+
+
 def read_data_version(map_root: Path) -> int | None:
     """Read Minecraft DataVersion from level.dat without guessing an exact release."""
     for level_dat in _level_dat_files(map_root):
         try:
-            document = nbtlib.load(level_dat)
+            document = _nbt.load(level_dat)
             data = document.get("Data")
             if data is None or "DataVersion" not in data:
                 continue
@@ -61,7 +79,7 @@ def read_data_version(map_root: Path) -> int | None:
 def read_minecraft_version(map_root: Path) -> str | None:
     for level_dat in _level_dat_files(map_root):
         try:
-            version = _minecraft_version_from_document(nbtlib.load(level_dat))
+            version = _minecraft_version_from_document(_nbt.load(level_dat))
             if version is not None:
                 return version
         except Exception:
@@ -126,17 +144,17 @@ def _parse_nbt_payload(raw: bytes) -> object:
         if len(decoded) > MAX_LEVEL_DAT_BYTES:
             raise ValueError("level.dat exceeds decompression limit")
         raw = decoded
-    return nbtlib.File.parse(io.BytesIO(raw))
+    return _nbt.File.parse(io.BytesIO(raw))
 
 
 def _minecraft_version_from_document(document: object) -> str | None:
-    if not isinstance(document, dict):
+    if not _is_compound(document):
         return None
     data = document.get("Data")
-    if not isinstance(data, dict):
+    if not _is_compound(data):
         return None
     version = data.get("Version")
-    if not isinstance(version, dict):
+    if not _is_compound(version):
         return None
     name = str(version.get("Name", "")).strip()
     return name if name and MINECRAFT_VERSION.fullmatch(name) else None

@@ -8,8 +8,8 @@ import secrets
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Generator, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, BinaryIO, TypeAlias, cast
@@ -74,7 +74,7 @@ from mc_manager.services.maps import (
     ResourcePackImport,
 )
 from mc_manager.services.storage import Storage
-from mc_manager.services.tasks import LIVE_STATES, TaskService, request_hash
+from mc_manager.services.tasks import LIVE_STATES, TaskService
 from mc_manager.services.uploads import ChunkedUploadStore
 from mc_manager.services.versions import (
     read_data_version,
@@ -93,17 +93,6 @@ def get_session(request: Request) -> Generator[Session, None, None]:
 
 SessionDependency: TypeAlias = Annotated[Session, Depends(get_session)]
 IdempotencyKey: TypeAlias = Annotated[str | None, Header(alias="Idempotency-Key")]
-
-
-def _has_active_map_task(session: Session, map_id: int) -> bool:
-    return session.scalar(
-        select(TaskRecord.task_id)
-        .where(
-            TaskRecord.map_id == map_id,
-            TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
-        )
-        .limit(1)
-    ) is not None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -250,7 +239,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         record = session.get(MapRecord, map_id)
         if record is None:
             raise NotFoundError("map_not_found", "仓库地图不存在")
-        if _has_active_map_task(session, map_id):
+        creating = session.scalar(
+            select(TaskRecord.task_id).where(
+                TaskRecord.map_id == map_id,
+                TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            ).limit(1)
+        )
+        if creating is not None:
             raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再编辑")
         return maps.update_map(session, record, request)
 
@@ -443,7 +438,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ConflictError("map_not_ready", "地图尚未准备完成, 不能覆盖")
         if record.source_type != MapSourceType.UPLOADED:
             raise ValidationError("map_not_uploaded", "自然生成模板不支持上传覆盖地图文件")
-        if _has_active_map_task(session, map_id):
+        creating = session.scalar(
+            select(TaskRecord.task_id)
+            .where(
+                TaskRecord.map_id == map_id,
+                TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+            )
+            .limit(1)
+        )
+        if creating is not None:
             raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再更新")
         return record
 
@@ -1262,7 +1265,8 @@ def _generated_map_hash(
         "paper_sha256": (paper_sha256 or "").strip().lower(),
         "server_settings": server_settings,
     }
-    return request_hash(payload)
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _map_import_hash(
@@ -1290,22 +1294,8 @@ def _map_import_hash(
             mode="json", exclude_none=True
         ),
     }
-    return request_hash(payload)
-
-
-@contextmanager
-def _map_import_lock(storage: Storage, key: str | None, message: str) -> Iterator[None]:
-    if not key:
-        yield
-        return
-    lock_digest = hashlib.sha256(key.encode()).hexdigest()
-    lock_path = storage.staging_root / f"map-import-{lock_digest}.lock"
-    with lock_path.open("a", encoding="utf-8") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ConflictError("import_in_progress", message) from error
-        yield
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _import_map(
@@ -1323,11 +1313,64 @@ def _import_map(
     resource_pack: ResourcePackImport | None,
     server_settings: dict[str, Any],
 ) -> MapRecord:
-    idempotency_key = idempotency_key or None
-    with (
-        _map_import_lock(maps.storage, idempotency_key, "相同地图上传仍在处理中, 请稍后重试"),
-        database.session_factory() as session,
-    ):
+    if idempotency_key:
+        lock_digest = hashlib.sha256(idempotency_key.encode()).hexdigest()
+        lock_path = maps.storage.staging_root / f"map-import-{lock_digest}.lock"
+        with lock_path.open("a", encoding="utf-8") as lock_file:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ConflictError(
+                    "import_in_progress", "相同地图上传仍在处理中, 请稍后重试"
+                ) from error
+            return _import_map_locked(
+                database,
+                maps,
+                map_path,
+                name,
+                mc_version,
+                paper_build,
+                java_major,
+                paper_url,
+                paper_sha256,
+                idempotency_key,
+                import_hash,
+                resource_pack,
+                server_settings,
+            )
+    return _import_map_locked(
+        database,
+        maps,
+        map_path,
+        name,
+        mc_version,
+        paper_build,
+        java_major,
+        paper_url,
+        paper_sha256,
+        None,
+        import_hash,
+        resource_pack,
+        server_settings,
+    )
+
+
+def _import_map_locked(
+    database: Database,
+    maps: MapService,
+    map_path: Path,
+    name: str,
+    mc_version: str,
+    paper_build: str,
+    java_major: int,
+    paper_url: str | None,
+    paper_sha256: str | None,
+    idempotency_key: str | None,
+    import_hash: str,
+    resource_pack: ResourcePackImport | None,
+    server_settings: dict[str, Any],
+) -> MapRecord:
+    with database.session_factory() as session:
         if idempotency_key:
             existing = session.scalar(
                 select(MapRecord).where(
@@ -1377,7 +1420,22 @@ def _import_map(
                 resource_pack,
             )
 
-        return _publish_map_import(session, maps, record, map_path, resource_pack)
+        try:
+            record = maps.publish_import(
+                session,
+                record,
+                archive_path=map_path,
+                resource_pack=resource_pack,
+            )
+            session.commit()
+            return record
+        except Exception:
+            session.rollback()
+            failed = session.get(MapRecord, record.map_id)
+            if failed is not None:
+                failed.state = ResourceState.FAILED
+                session.commit()
+            raise
 
 
 def _existing_map_import(
@@ -1410,30 +1468,23 @@ def _existing_map_import(
     if record.state in {ResourceState.PREPARING, ResourceState.FAILED}:
         record.state = ResourceState.PREPARING
         session.commit()
-        return _publish_map_import(session, maps, record, map_path, resource_pack)
-    raise ConflictError("import_failed", "之前的地图导入失败, 请重新选择文件后再试")
-
-
-def _publish_map_import(
-    session: Session,
-    maps: MapService,
-    record: MapRecord,
-    map_path: Path,
-    resource_pack: ResourcePackImport | None,
-) -> MapRecord:
-    try:
-        record = maps.publish_import(
-            session, record, archive_path=map_path, resource_pack=resource_pack
-        )
-        session.commit()
-        return record
-    except Exception:
-        session.rollback()
-        failed = session.get(MapRecord, record.map_id)
-        if failed is not None:
-            failed.state = ResourceState.FAILED
+        try:
+            record = maps.publish_import(
+                session,
+                record,
+                archive_path=map_path,
+                resource_pack=resource_pack,
+            )
             session.commit()
-        raise
+            return record
+        except Exception:
+            session.rollback()
+            failed = session.get(MapRecord, record.map_id)
+            if failed is not None:
+                failed.state = ResourceState.FAILED
+                session.commit()
+            raise
+    raise ConflictError("import_failed", "之前的地图导入失败, 请重新选择文件后再试")
 
 
 def _create_generated_map(
@@ -1450,58 +1501,66 @@ def _create_generated_map(
     server_settings: dict[str, Any],
 ) -> MapRecord:
     lock_key = idempotency_key or f"generated:{request_hash}"
-    with (
-        _map_import_lock(maps.storage, lock_key, "相同地图创建仍在处理中, 请稍后重试"),
-        database.session_factory() as session,
-    ):
-        existing = None
-        if idempotency_key:
-            existing = session.scalar(
-                select(MapRecord).where(MapRecord.import_idempotency_key == idempotency_key)
-            )
-        if existing is not None:
-            if existing.import_request_hash != request_hash:
-                raise ConflictError(
-                    "idempotency_key_reused",
-                    "同一 Idempotency-Key 不能用于不同地图创建",
-                )
-            if existing.state == ResourceState.READY:
-                return existing
-            destination = maps.storage.resolve(existing.relative_path)
-            if destination.is_dir():
-                existing.content_sha256, _ = maps.storage.tree_digest(destination)
-                existing.state = ResourceState.READY
-                session.commit()
-                return existing
-            existing.state = ResourceState.PREPARING
-            session.commit()
-            record = existing
-        else:
-            record = maps.prepare_import(
-                session,
-                name=name,
-                mc_version=mc_version,
-                paper_build=paper_build,
-                java_major=java_major,
-                paper_url=paper_url,
-                paper_sha256=paper_sha256,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
-                source_type=MapSourceType.GENERATED,
-                server_settings=server_settings,
-            )
-            session.commit()
+    lock_digest = hashlib.sha256(lock_key.encode()).hexdigest()
+    lock_path = maps.storage.staging_root / f"map-import-{lock_digest}.lock"
+    with lock_path.open("a", encoding="utf-8") as lock_file:
         try:
-            record = maps.publish_generated(session, record)
-            session.commit()
-            return record
-        except Exception:
-            session.rollback()
-            failed = session.get(MapRecord, record.map_id)
-            if failed is not None:
-                failed.state = ResourceState.FAILED
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ConflictError(
+                "import_in_progress", "相同地图创建仍在处理中, 请稍后重试"
+            ) from error
+        with database.session_factory() as session:
+            existing = None
+            if idempotency_key:
+                existing = session.scalar(
+                    select(MapRecord).where(
+                        MapRecord.import_idempotency_key == idempotency_key
+                    )
+                )
+            if existing is not None:
+                if existing.import_request_hash != request_hash:
+                    raise ConflictError(
+                        "idempotency_key_reused",
+                        "同一 Idempotency-Key 不能用于不同地图创建",
+                    )
+                if existing.state == ResourceState.READY:
+                    return existing
+                destination = maps.storage.resolve(existing.relative_path)
+                if destination.is_dir():
+                    existing.content_sha256, _ = maps.storage.tree_digest(destination)
+                    existing.state = ResourceState.READY
+                    session.commit()
+                    return existing
+                existing.state = ResourceState.PREPARING
                 session.commit()
-            raise
+                record = existing
+            else:
+                record = maps.prepare_import(
+                    session,
+                    name=name,
+                    mc_version=mc_version,
+                    paper_build=paper_build,
+                    java_major=java_major,
+                    paper_url=paper_url,
+                    paper_sha256=paper_sha256,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                    source_type=MapSourceType.GENERATED,
+                    server_settings=server_settings,
+                )
+                session.commit()
+            try:
+                record = maps.publish_generated(session, record)
+                session.commit()
+                return record
+            except Exception:
+                session.rollback()
+                failed = session.get(MapRecord, record.map_id)
+                if failed is not None:
+                    failed.state = ResourceState.FAILED
+                    session.commit()
+                raise
 
 
 def _replace_map(
@@ -1532,7 +1591,15 @@ def _replace_map(
             record = session.get(MapRecord, map_id)
             if record is None:
                 raise NotFoundError("map_not_found", "仓库地图不存在")
-            if _has_active_map_task(session, map_id):
+            creating = session.scalar(
+                select(TaskRecord.task_id)
+                .where(
+                    TaskRecord.map_id == map_id,
+                    TaskRecord.status.in_([TaskStatus.PENDING, TaskStatus.RUNNING]),
+                )
+                .limit(1)
+            )
+            if creating is not None:
                 raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再更新")
             return maps.replace_import(
                 session,
