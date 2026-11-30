@@ -10,7 +10,7 @@ npm install
 npm run dev
 ```
 
-开发服务器将 `/api` 和 `/healthz` 代理到 `127.0.0.1:8080`。生产构建：
+开发服务器将 `/api`、`/healthz`、`/docs` 和 `/openapi.json` 代理到 `127.0.0.1:8080`。生产构建：
 
 ```bash
 cd ..

@@ -48,6 +48,7 @@ function lock() {
           <span class="nav-icon">{{ item.icon }}</span>{{ item.label }}
           <span v-if="item.to === '/tasks' && tasks.activeCount" class="nav-count">{{ tasks.activeCount }}</span>
         </RouterLink>
+        <a href="/docs"><span class="nav-icon" aria-hidden="true">{ }</span>API 文档</a>
       </nav>
       <div class="sidebar-footer">
         <div class="connection-state"><span class="pulse-dot" />本机控制平面</div>
