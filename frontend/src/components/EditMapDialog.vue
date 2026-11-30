@@ -1,27 +1,36 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { api, ApiError } from '../api/client'
-import type { MapRecord, ServerSettings, UpdateMapInput } from '../api/types'
+import type { MapRecord, MapUploadResult, ServerSettings, UpdateMapInput } from '../api/types'
+import ReplaceMapDialog from './ReplaceMapDialog.vue'
 import ServerSettingsFields from './ServerSettingsFields.vue'
 
 const props = defineProps<{ open: boolean; map: MapRecord }>()
-const emit = defineEmits<{ close: []; saved: [map: MapRecord] }>()
+const emit = defineEmits<{ close: []; saved: [map: MapRecord]; replaced: [result: MapUploadResult] }>()
+const replacing = ref(false)
 const name = ref('')
 const settings = ref<ServerSettings>({ custom: {} })
 const required = ref(false)
 const prompt = ref('')
 const busy = ref(false)
 const error = ref('')
+const hasDraft = computed(() => name.value !== props.map.name
+  || JSON.stringify(settings.value) !== JSON.stringify(props.map.server_settings)
+  || required.value !== (props.map.resource_pack?.required ?? false)
+  || prompt.value !== (props.map.resource_pack?.prompt ?? ''))
 
 watch(() => props.open, (open) => {
   if (!open) return
+  replacing.value = false
   name.value = props.map.name
   settings.value = { ...props.map.server_settings, custom: { ...props.map.server_settings.custom } }
   required.value = props.map.resource_pack?.required ?? false
   prompt.value = props.map.resource_pack?.prompt ?? ''
   error.value = ''
 }, { immediate: true })
+
+function close() { if (!busy.value) emit('close') }
 
 async function save() {
   if (busy.value || !name.value.trim()) return
@@ -49,9 +58,15 @@ async function save() {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="dialog-backdrop upload-backdrop">
+    <div v-if="open && !replacing" class="dialog-backdrop upload-backdrop" @click.self="close">
       <form class="dialog-card upload-dialog" role="dialog" aria-modal="true" aria-labelledby="edit-map-title" @submit.prevent="save">
-        <h2 id="edit-map-title">编辑地图</h2>
+        <header class="edit-heading">
+          <h2 id="edit-map-title">编辑地图</h2>
+          <div v-if="map.source_type === 'uploaded' && map.state === 'ready'" class="update-action">
+            <button type="button" class="button primary small" :disabled="busy || hasDraft" @click="replacing = true">更新地图</button>
+            <small v-if="hasDraft">请先保存当前修改。</small>
+          </div>
+        </header>
         <fieldset :disabled="busy" class="edit-fields">
           <label class="field"><span>地图名称</span><input v-model="name" required maxlength="255" /></label>
           <template v-if="map.resource_pack">
@@ -64,15 +79,20 @@ async function save() {
         </fieldset>
         <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
         <div class="dialog-actions">
-          <button type="button" class="button ghost" :disabled="busy" @click="emit('close')">取消</button>
+          <button type="button" class="button ghost" :disabled="busy" @click="close">取消</button>
           <button type="submit" class="button primary" :disabled="busy || !name.trim()">{{ busy ? '保存中…' : '保存' }}</button>
         </div>
       </form>
     </div>
   </Teleport>
+  <ReplaceMapDialog v-if="open && replacing" :open="true" :map="map" @close="replacing = false" @replaced="emit('replaced', $event)" />
 </template>
 
 <style scoped>
+.edit-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.edit-heading h2 { margin: 0; }
+.update-action { display: grid; justify-items: end; gap: 4px; }
 .edit-fields { border: 0; padding: 0; margin: 0; display: grid; gap: 16px; min-width: 0; }
-.edit-fields h3 { margin: 8px 0 0; font-size: 1rem; }
+.edit-fields h3 { margin: 8px 0 0; }
+.edit-fields h3, .update-action .button { font-size: 1rem; }
 </style>

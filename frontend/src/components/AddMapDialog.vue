@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 
 import { api, ApiError } from '../api/client'
 import type { PaperVersion, ServerSettings } from '../api/types'
@@ -11,6 +11,7 @@ import ServerSettingsFields from './ServerSettingsFields.vue'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; added: [mapId: number] }>()
 const mode = ref<'upload' | 'generated'>('upload')
+const mapName = ref('')
 const {
   dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
   paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy, error,
@@ -19,6 +20,9 @@ const {
   confirmLeave: '地图仍在上传，离开将取消本次上传。确定继续吗？',
   waitMessage: '服务器正在创建地图模板，请等待操作完成后再离开。',
   failureMessage: '地图上传失败',
+  onMapSelected: (file) => {
+    mapName.value = file.name.replace(/\.zip$/i, '').trim().slice(0, 255)
+  },
   onClose: () => emit('close'),
   onUploaded: (result) => emit('added', result.map_id),
 })
@@ -29,7 +33,6 @@ const versionsUnavailable = ref(false)
 const settingsOpen = ref(false)
 const uploadSettings = ref<ServerSettings>(emptySettings())
 const generatedSettings = ref<ServerSettings>(emptySettings())
-const mapName = computed(() => mapFile.value?.name.replace(/\.zip$/i, '').trim() || 'Minecraft 地图')
 
 function emptySettings(): ServerSettings {
   return { custom: {} }
@@ -39,6 +42,7 @@ watch(() => props.open, async (open) => {
   if (!open) return
   mode.value = 'upload'
   reset()
+  mapName.value = ''
   generatedName.value = ''
   mcVersion.value = ''
   settingsOpen.value = false
@@ -78,8 +82,10 @@ async function submitGenerated() {
 async function submit() {
   if (busy.value) return
   if (mode.value === 'upload') {
+    const name = mapName.value.trim()
+    if (!name) return
     await submitUpload((files, onProgress) => api.uploadMap({
-      ...files, name: mapName.value, serverSettings: uploadSettings.value,
+      ...files, name, serverSettings: uploadSettings.value,
     }, onProgress))
   } else {
     await submitGenerated()
@@ -89,7 +95,7 @@ async function submit() {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="dialog-backdrop upload-backdrop" @dragover="dragOver($event)" @drop="dropZip($event)">
+    <div v-if="open" class="dialog-backdrop upload-backdrop" @click.self="cancel" @dragover="dragOver($event)" @drop="dropZip($event)">
       <section class="dialog-card upload-dialog" role="dialog" aria-modal="true" aria-labelledby="add-map-title">
         <div class="eyebrow">Map template</div>
         <h2 id="add-map-title">添加地图</h2>
@@ -108,7 +114,10 @@ async function submit() {
               <strong>{{ mapFile?.name ?? '拖入地图 ZIP，或点击选择' }}</strong>
               <small>{{ mapFile ? formatBytes(mapFile.size) : '必须包含 level.dat，最大 2 GiB' }}</small>
             </label>
-            <div class="form-stack"><div class="selection-summary"><strong>{{ mapName }}</strong><span>地图名称取自 ZIP 文件名</span></div><div class="selection-summary"><strong>Minecraft 版本自动识别</strong><span>后端读取 level.dat</span></div></div>
+            <div class="form-stack">
+              <label class="field"><span>地图名称</span><input v-model="mapName" maxlength="255" required :disabled="busy" /></label>
+              <div class="selection-summary"><strong>Minecraft 版本自动识别</strong><span>后端读取 level.dat</span></div>
+            </div>
           </div>
           <section class="resource-pack-picker" :class="{ 'drag-active': dragTarget === 'resourcePack' }"
             @dragover.stop="dragOver($event, 'resourcePack')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'resourcePack')">
@@ -131,7 +140,7 @@ async function submit() {
 
         <div v-if="busy" class="upload-progress"><div><span>{{ phase === 'uploading' ? '正在上传' : phase === 'validating' ? '服务器正在解压并校验' : '正在创建模板' }}</span><strong>{{ phase === 'uploading' ? `${Math.round(progress * 100)}%` : '请稍候' }}</strong></div><div class="progress-track" :class="{ indeterminate: phase !== 'uploading' }"><span :style="{ width: `${progress * 100}%` }" /></div></div>
         <p v-if="error" role="alert" class="inline-error">{{ error }}</p>
-        <div class="dialog-actions"><button class="button ghost" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button><button class="button primary" :disabled="busy || (mode === 'upload' ? !mapFile : !generatedName.trim() || !mcVersion.trim())" @click="submit">{{ busy ? '处理中…' : mode === 'upload' ? '上传并导入' : '创建模板' }}</button></div>
+        <div class="dialog-actions"><button class="button ghost" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button><button class="button primary" :disabled="busy || (mode === 'upload' ? !mapFile || !mapName.trim() : !generatedName.trim() || !mcVersion.trim())" @click="submit">{{ busy ? '处理中…' : mode === 'upload' ? '上传并导入' : '创建模板' }}</button></div>
       </section>
     </div>
   </Teleport>

@@ -49,10 +49,16 @@ describe('AddMapDialog file drops', () => {
     const mapFile = new File(['world'], 'Castle.ZIP')
     const resourcePack = new File(['textures'], 'Textures.zip')
     const zone = dialog.get('.drop-zone')
+    const name = () => dialog.get<HTMLInputElement>('.upload-grid input[maxlength="255"]')
+    await zone.trigger('drop', { dataTransfer: { types: ['Files'], files: [new File([], 'Old.zip')] } })
+    await name().setValue('Old custom name')
     const mapTransfer = { types: ['Files'], files: [mapFile], dropEffect: 'none' }
     await zone.trigger('dragover', { dataTransfer: mapTransfer })
     expect(mapTransfer.dropEffect).toBe('copy')
     await zone.trigger('drop', { dataTransfer: mapTransfer })
+    await flushPromises()
+    expect(name().element.value).toBe('Castle')
+    await name().setValue(' Final ')
     await dialog.get('.resource-pack-picker').trigger('drop', {
       dataTransfer: { types: ['Files'], files: [resourcePack] },
     })
@@ -61,7 +67,7 @@ describe('AddMapDialog file drops', () => {
     expect(upload).not.toHaveBeenCalled()
     await dialog.get('.dialog-actions .primary').trigger('click')
     expect(upload).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Castle', mapFile, resourcePack }), expect.any(Function),
+      expect.objectContaining({ name: 'Final', mapFile, resourcePack }), expect.any(Function),
     )
   })
 

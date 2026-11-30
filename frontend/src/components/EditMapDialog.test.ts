@@ -21,11 +21,24 @@ afterEach(() => vi.restoreAllMocks())
 function render(record = map) {
   return mount(EditMapDialog, {
     props: { open: true, map: record },
-    global: { stubs: { teleport: true } },
+    global: { stubs: { teleport: true, ReplaceMapDialog: true } },
   })
 }
 
 describe('EditMapDialog', () => {
+  it('switches to file replacement and returns to editing on cancel', async () => {
+    const wrapper = render()
+    await wrapper.get('header button').trigger('click')
+    expect(wrapper.find('form').exists()).toBe(false)
+    const replacement = wrapper.getComponent({ name: 'ReplaceMapDialog' })
+    expect(replacement.props('map')).toEqual(map)
+    replacement.vm.$emit('close')
+    await flushPromises()
+    expect(wrapper.get('form').text()).toContain('编辑地图')
+    await wrapper.get('input[maxlength="255"]').setValue('Draft')
+    expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
   it('saves editable fields and clears the resource pack prompt', async () => {
     const update = vi.spyOn(api, 'updateMap').mockResolvedValue({ ...map, name: 'Renamed' })
     const wrapper = render()
@@ -50,6 +63,7 @@ describe('EditMapDialog', () => {
       .mockResolvedValueOnce({ ...map, resource_pack: null })
     const wrapper = render({ ...map, resource_pack: null, source_type: 'generated' })
     expect(wrapper.text()).toContain('世界种子')
+    expect(wrapper.find('header button').exists()).toBe(false)
     await wrapper.find('input[maxlength="255"]').setValue('Draft')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
@@ -92,7 +106,9 @@ describe('EditMapDialog', () => {
     const update = vi.spyOn(api, 'updateMap')
     const wrapper = render()
     await wrapper.find('input[maxlength="255"]').setValue('Unsaved')
-    await wrapper.find('.dialog-actions button[type="button"]').trigger('click')
+    await wrapper.get('h2').trigger('click')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    await wrapper.get('.dialog-backdrop').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(update).not.toHaveBeenCalled()
     await wrapper.setProps({ open: false })
@@ -109,6 +125,8 @@ describe('EditMapDialog', () => {
     await wrapper.find('form').trigger('submit')
     expect(update).toHaveBeenCalledTimes(1)
     expect(wrapper.find('fieldset').attributes('disabled')).toBeDefined()
+    await wrapper.get('.dialog-backdrop').trigger('click')
+    expect(wrapper.emitted('close')).toBeUndefined()
     finish(map)
     await flushPromises()
     expect(wrapper.emitted('saved')).toHaveLength(1)

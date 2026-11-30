@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from pathlib import Path
+from sqlite3 import Connection
 
 from sqlalchemy import Engine, create_engine, delete, event
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -32,8 +33,8 @@ class Database:
     @staticmethod
     def _configure_sqlite(engine: Engine) -> None:
         @event.listens_for(engine, "connect")
-        def set_pragmas(dbapi_connection: object, _connection_record: object) -> None:
-            cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+        def set_pragmas(dbapi_connection: Connection, _connection_record: object) -> None:
+            cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")

@@ -2,13 +2,17 @@ import json
 import subprocess
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeGuard, cast
 
 from mc_manager.runtime.base import RuntimeBackend, RuntimeSpec
 
 
 class PodmanError(RuntimeError):
     pass
+
+
+def _is_json_object(value: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(value, dict)
 
 
 class PodmanRuntime(RuntimeBackend):
@@ -68,14 +72,14 @@ class PodmanRuntime(RuntimeBackend):
         payload: Any = json.loads(result.stdout)
         if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
             raise PodmanError("podman inspect returned an invalid response")
-        return payload[0]
+        return cast(dict[str, Any], payload[0])
 
     def _status(self, run_id: str) -> str | None:
         details = self._inspect(run_id)
         if details is None:
             return None
         state = details.get("State")
-        if not isinstance(state, dict):
+        if not _is_json_object(state):
             raise PodmanError("podman inspect response has no State")
         return str(state.get("Status", "")).lower()
 
@@ -187,7 +191,7 @@ class PodmanRuntime(RuntimeBackend):
                 return True
             if current_status in {"exited", "stopped"}:
                 final_details = self._inspect(run_id)
-                final_state = (
+                final_state: dict[str, Any] = (
                     final_details.get("State", {}) if final_details is not None else {}
                 )
                 graceful = self._is_graceful_exit(final_state)
@@ -226,11 +230,11 @@ class PodmanRuntime(RuntimeBackend):
         if not isinstance(payload, list):
             raise PodmanError("podman ps returned an invalid response")
         run_ids: set[str] = set()
-        for item in payload:
-            if not isinstance(item, dict):
+        for item in cast(list[object], payload):
+            if not _is_json_object(item):
                 continue
-            labels = item.get("Labels", {})
-            if isinstance(labels, dict):
+            labels = item.get("Labels")
+            if _is_json_object(labels):
                 run_id = labels.get("mc-manager.run-id") or labels.get(
                     "mc-manager.instance-id"
                 )

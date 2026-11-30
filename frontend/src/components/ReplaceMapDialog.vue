@@ -40,7 +40,7 @@ async function submit() {
 
 <template>
   <Teleport to="body">
-    <div v-if="open && map" class="dialog-backdrop upload-backdrop" @dragover="dragOver($event)" @drop="dropZip($event)">
+    <div v-if="open && map" class="dialog-backdrop upload-backdrop" @click.self="cancel" @dragover="dragOver($event)" @drop="dropZip($event)">
       <section class="dialog-card upload-dialog" role="dialog" aria-modal="true" aria-labelledby="replace-map-title">
         <div class="eyebrow">Replace map files · Map #{{ map.map_id }}</div>
         <h2 id="replace-map-title">更新地图文件</h2>

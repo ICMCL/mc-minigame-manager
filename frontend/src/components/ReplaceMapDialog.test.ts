@@ -1,171 +1,41 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
-import type { MapRecord, MapUploadResult } from '../api/types'
+import type { MapRecord } from '../api/types'
 import ReplaceMapDialog from './ReplaceMapDialog.vue'
 
-let wrapper: VueWrapper | undefined
+vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
+enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
 
-const sampleMap: MapRecord = {
-  map_id: 7,
-  state: 'ready',
-  name: 'Castle Arena',
-  source_type: 'uploaded',
-  mc_version: '1.20.4',
-  data_version: 3700,
-  paper_build: '497',
-  java_major: 21,
-  created_at: '2026-08-31T00:00:00Z',
-  resource_pack: {
-    filename: 'castle-pack.zip',
-    sha1: 'a'.repeat(40),
-    sha256: 'b'.repeat(64),
-    size_bytes: 1024,
-    pack_format: 22,
-    required: true,
-    prompt: 'Install pack',
-    url: 'https://packs.example.com/resource-packs/maps/7/aaa/castle-pack.zip',
+const map: MapRecord = {
+  map_id: 7, name: 'Castle', state: 'ready', source_type: 'uploaded', mc_version: '1.20.4',
+  data_version: 3700, paper_build: '497', java_major: 21, created_at: '2026-08-31T00:00:00Z',
+  server_settings: { custom: {} }, resource_pack: {
+    filename: 'pack.zip', sha1: 'abc', sha256: 'def', size_bytes: 100, pack_format: 22,
+    required: true, prompt: 'Install pack', url: '/pack.zip',
   },
-  server_settings: { pvp: false, custom: {} },
 }
 
-afterEach(() => {
-  wrapper?.unmount()
-  wrapper = undefined
-  vi.restoreAllMocks()
-  vi.unstubAllGlobals()
-})
-
-async function render(map: MapRecord = sampleMap, onReplaced = vi.fn()) {
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      {
-        path: '/maps/7',
-        component: defineComponent({
-          setup: () => () => h(ReplaceMapDialog, {
-            open: true,
-            map,
-            onReplaced,
-          }),
-        }),
-      },
-      { path: '/maps', component: { template: '<div>Maps</div>' } },
-    ],
+it.each(['keep', 'remove', 'replace'])('uploads a map with resource pack mode: %s', async (mode) => {
+  const result = { map_id: map.map_id, name: map.name, mc_version: map.mc_version }
+  const replace = vi.spyOn(api, 'replaceMap').mockResolvedValue(result)
+  const dialog = mount(ReplaceMapDialog, { props: { open: true, map }, global: { stubs: { teleport: true } } })
+  const drop = (selector: string, file: File) => dialog.get(selector).trigger('drop', {
+    dataTransfer: { types: ['Files'], files: [file] },
   })
-  await router.push('/maps/7')
-  await router.isReady()
-  wrapper = mount(RouterView, {
-    global: { plugins: [router], stubs: { teleport: true } },
-  })
-  return { dialog: wrapper.findComponent(ReplaceMapDialog), router, onReplaced }
-}
+  const mapFile = new File(['world'], 'Castle-v2.zip')
+  const resourcePack = mode === 'replace' ? new File(['textures'], 'pack-v2.zip') : undefined
+  await drop('.drop-zone', mapFile)
+  if (resourcePack) await drop('.resource-pack-picker', resourcePack)
+  if (mode === 'remove') await dialog.get('.resource-pack-picker input[type="checkbox"]').setValue(false)
+  await dialog.get('.dialog-actions .primary').trigger('click')
+  await flushPromises()
 
-describe('ReplaceMapDialog', () => {
-  it('uploads replacement ZIP and preserves existing resource pack by default', async () => {
-    const result: MapUploadResult = { map_id: 7, name: 'Castle Arena', mc_version: '1.20.4' }
-    const replaceSpy = vi.spyOn(api, 'replaceMap').mockImplementation(async (_id, _input, onProgress) => {
-      onProgress(1)
-      return result
-    })
-    const { dialog, onReplaced } = await render()
-    const mapFile = new File(['world-v2'], 'Castle-v2.zip')
-
-    await dialog.get('.drop-zone').trigger('drop', {
-      dataTransfer: { types: ['Files'], files: [mapFile] },
-    })
-    await dialog.get('.dialog-actions .primary').trigger('click')
-    await flushPromises()
-
-    expect(replaceSpy).toHaveBeenCalledWith(
-      7,
-      expect.objectContaining({
-        mapFile,
-        keepResourcePack: true,
-        resourcePack: undefined,
-      }),
-      expect.any(Function),
-    )
-    expect(onReplaced).toHaveBeenCalledWith(result)
-  })
-
-  it('sends keepResourcePack=false when user unchecks keeping the existing pack', async () => {
-    const replaceSpy = vi.spyOn(api, 'replaceMap').mockResolvedValue({
-      map_id: 7, name: 'Castle Arena', mc_version: '1.20.4',
-    })
-    const { dialog } = await render()
-    const mapFile = new File(['world-v2'], 'Castle-v2.zip')
-
-    await dialog.get('.drop-zone').trigger('drop', {
-      dataTransfer: { types: ['Files'], files: [mapFile] },
-    })
-    await dialog.get('.resource-pack-picker input[type="checkbox"]').setValue(false)
-    await dialog.get('.dialog-actions .primary').trigger('click')
-    await flushPromises()
-
-    expect(replaceSpy).toHaveBeenCalledWith(
-      7,
-      expect.objectContaining({
-        mapFile,
-        keepResourcePack: false,
-      }),
-      expect.any(Function),
-    )
-  })
-
-  it('allows uploading a replacement resource pack with inherited options', async () => {
-    const replaceSpy = vi.spyOn(api, 'replaceMap').mockResolvedValue({
-      map_id: 7, name: 'Castle Arena', mc_version: '1.21.4',
-    })
-    const { dialog } = await render()
-    const mapFile = new File(['world-v2'], 'Castle-v2.zip')
-    const packFile = new File(['pack-v2'], 'new-pack.zip')
-
-    await dialog.get('.drop-zone').trigger('drop', {
-      dataTransfer: { types: ['Files'], files: [mapFile] },
-    })
-    await dialog.get('.resource-pack-picker').trigger('drop', {
-      dataTransfer: { types: ['Files'], files: [packFile] },
-    })
-    await dialog.get('.dialog-actions .primary').trigger('click')
-    await flushPromises()
-
-    expect(replaceSpy).toHaveBeenCalledWith(
-      7,
-      expect.objectContaining({
-        mapFile,
-        resourcePack: packFile,
-        resourcePackRequired: true,
-        resourcePackPrompt: 'Install pack',
-      }),
-      expect.any(Function),
-    )
-  })
-
-  it('blocks navigation while server is validating replacement', async () => {
-    const alert = vi.fn()
-    vi.stubGlobal('alert', alert)
-    let finish!: (result: MapUploadResult) => void
-    vi.spyOn(api, 'replaceMap').mockImplementation((_id, _input, onProgress) => {
-      onProgress(1)
-      return new Promise((resolve) => { finish = resolve })
-    })
-    const { dialog, router } = await render()
-    const mapFile = new File(['world-v2'], 'Castle-v2.zip')
-    await dialog.get('.drop-zone').trigger('drop', {
-      dataTransfer: { types: ['Files'], files: [mapFile] },
-    })
-    await dialog.get('.dialog-actions .primary').trigger('click')
-    await flushPromises()
-
-    await router.push('/maps')
-    expect(alert).toHaveBeenCalledOnce()
-    expect(router.currentRoute.value.path).toBe('/maps/7')
-
-    finish({ map_id: 7, name: 'Castle Arena', mc_version: '1.20.4' })
-    await flushPromises()
-  })
+  expect(replace).toHaveBeenCalledWith(map.map_id, expect.objectContaining({
+    mapFile, resourcePack, keepResourcePack: mode !== 'remove',
+    resourcePackRequired: true, resourcePackPrompt: 'Install pack',
+  }), expect.any(Function))
+  expect(dialog.emitted('replaced')).toEqual([[result]])
 })

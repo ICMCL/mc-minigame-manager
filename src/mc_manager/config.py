@@ -175,7 +175,7 @@ class Settings(BaseSettings):
         parsed = json.loads(self.java_images_json)
         if not isinstance(parsed, dict):
             raise ValueError("MC_JAVA_IMAGES_JSON must be a JSON object")
-        return {int(key): str(value) for key, value in parsed.items()}
+        return {int(key): str(value) for key, value in cast(dict[str, object], parsed).items()}
 
     @cached_property
     def allowed_paper_hosts(self) -> set[str]:
