@@ -97,7 +97,7 @@ class DockerRuntime(RuntimeBackend):
                 return False
             try:
                 logs = container.logs(tail=200).decode("utf-8", errors="replace")
-                log_ready = 'Done (' in logs or "Done (" in logs
+                log_ready = "Done (" in logs
                 with socket.create_connection(("127.0.0.1", port), timeout=1):
                     if log_ready:
                         return True

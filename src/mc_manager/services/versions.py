@@ -36,21 +36,22 @@ def required_java_major(mc_version: str) -> int:
     raise ValueError("该 Minecraft 版本不在当前 Paper Java 兼容表中")
 
 
-def read_data_version(map_root: Path) -> int | None:
-    """Read Minecraft DataVersion from level.dat without guessing an exact release."""
-    candidates = sorted(
+def _level_dat_files(map_root: Path) -> list[Path]:
+    return sorted(
         map_root.rglob("level.dat"),
         key=lambda path: (len(path.parts), path.as_posix()),
     )
-    for level_dat in candidates:
+
+
+def read_data_version(map_root: Path) -> int | None:
+    """Read Minecraft DataVersion from level.dat without guessing an exact release."""
+    for level_dat in _level_dat_files(map_root):
         try:
             document = nbtlib.load(level_dat)
             data = document.get("Data")
             if data is None or "DataVersion" not in data:
                 continue
             return int(data["DataVersion"])
-        except (OSError, ValueError, TypeError, KeyError, EOFError):
-            logger.warning("Unable to parse DataVersion from %s", level_dat)
         except Exception:
             # nbtlib does not expose a stable public base exception across releases.
             logger.warning("Unable to parse DataVersion from %s", level_dat)
@@ -58,11 +59,7 @@ def read_data_version(map_root: Path) -> int | None:
 
 
 def read_minecraft_version(map_root: Path) -> str | None:
-    candidates = sorted(
-        map_root.rglob("level.dat"),
-        key=lambda path: (len(path.parts), path.as_posix()),
-    )
-    for level_dat in candidates:
+    for level_dat in _level_dat_files(map_root):
         try:
             version = _minecraft_version_from_document(nbtlib.load(level_dat))
             if version is not None:
@@ -114,15 +111,12 @@ def _selected_level_dat(
     root = next((info for info, path in candidates if path.parts == ("level.dat",)), None)
     if root is not None:
         return root
-    shallow = sorted(
-        (
-            (info, path)
-            for info, path in candidates
-            if len(path.parent.parts) == 1
-        ),
+    shallow = min(
+        (item for item in candidates if len(item[1].parent.parts) == 1),
         key=lambda item: item[1].as_posix(),
+        default=None,
     )
-    return shallow[0][0] if shallow else None
+    return shallow[0] if shallow else None
 
 
 def _parse_nbt_payload(raw: bytes) -> object:

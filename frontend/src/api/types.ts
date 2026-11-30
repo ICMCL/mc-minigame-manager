@@ -154,29 +154,24 @@ export interface TaskAccepted {
   backup_id?: string
 }
 
-export interface MapUploadInput {
+export interface MapUploadFiles {
   mapFile: File
-  name: string
   paperBuild?: string
   resourcePack?: File
   resourcePackRequired?: boolean
   resourcePackPrompt?: string
   paperUrl?: string
   paperSha256?: string
-  serverSettings?: ServerSettings
   signal?: AbortSignal
 }
 
-export interface MapReplaceInput {
-  mapFile: File
+export interface MapUploadInput extends MapUploadFiles {
+  name: string
+  serverSettings?: ServerSettings
+}
+
+export interface MapReplaceInput extends MapUploadFiles {
   keepResourcePack?: boolean
-  paperBuild?: string
-  resourcePack?: File
-  resourcePackRequired?: boolean
-  resourcePackPrompt?: string
-  paperUrl?: string
-  paperSha256?: string
-  signal?: AbortSignal
 }
 
 export interface GenerateMapInput {

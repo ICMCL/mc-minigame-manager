@@ -144,6 +144,26 @@ class MapService:
         record.relative_path = f"maps/{record.map_id}"
         return record
 
+    def _stage_uploaded_archive(
+        self,
+        archive_path: Path,
+        staging: Path,
+        record: MapRecord,
+        resource_pack: ResourcePackImport | None,
+    ) -> tuple[Path, ResourcePackImport | None]:
+        self.extractor.extract(archive_path, staging)
+        self._unwrap_single_root(staging)
+        self.extractor.validate_map_layout(staging)
+        bundled = staging / "resources.zip"
+        had_bundled_pack = bundled.is_file()
+        self._normalize_server_root(staging)
+        apply_server_settings(staging / "server.properties", record.server_settings)
+        if had_bundled_pack and not bundled.is_file():
+            bundled = staging / "world" / "resources.zip"
+        if resource_pack is None and bundled.is_file():
+            resource_pack = self._resource_pack_import(bundled)
+        return bundled, resource_pack
+
     def publish_import(
         self,
         session: Session,
@@ -155,21 +175,9 @@ class MapService:
         destination = self.storage.resolve(record.relative_path)
         staging = self.storage.staging_path(f"upload-map-{record.map_id}")
         try:
-            self.extractor.extract(archive_path, staging)
-            self._unwrap_single_root(staging)
-            self.extractor.validate_map_layout(staging)
-            bundled_resource_pack = staging / "resources.zip"
-            had_bundled_resource_pack = bundled_resource_pack.is_file()
-            self._normalize_server_root(staging)
-            apply_server_settings(
-                staging / "server.properties",
-                record.server_settings,
+            bundled_resource_pack, selected_resource_pack = self._stage_uploaded_archive(
+                archive_path, staging, record, resource_pack
             )
-            if had_bundled_resource_pack and not bundled_resource_pack.is_file():
-                bundled_resource_pack = staging / "world" / "resources.zip"
-            selected_resource_pack = resource_pack
-            if selected_resource_pack is None and bundled_resource_pack.is_file():
-                selected_resource_pack = self._resource_pack_import(bundled_resource_pack)
             record.data_version = read_data_version(staging)
             resource_pack_metadata = self._install_resource_pack(
                 staging, record.map_id, selected_resource_pack
@@ -259,21 +267,9 @@ class MapService:
         destination = self.storage.resolve(record.relative_path)
         staging = self.storage.staging_path(f"replace-map-{record.map_id}")
         try:
-            self.extractor.extract(archive_path, staging)
-            self._unwrap_single_root(staging)
-            self.extractor.validate_map_layout(staging)
-            bundled_resource_pack = staging / "resources.zip"
-            had_bundled_resource_pack = bundled_resource_pack.is_file()
-            self._normalize_server_root(staging)
-            apply_server_settings(
-                staging / "server.properties",
-                record.server_settings,
+            bundled_resource_pack, selected_resource_pack = self._stage_uploaded_archive(
+                archive_path, staging, record, resource_pack
             )
-            if had_bundled_resource_pack and not bundled_resource_pack.is_file():
-                bundled_resource_pack = staging / "world" / "resources.zip"
-            selected_resource_pack = resource_pack
-            if selected_resource_pack is None and bundled_resource_pack.is_file():
-                selected_resource_pack = self._resource_pack_import(bundled_resource_pack)
             data_version = read_data_version(staging)
             if selected_resource_pack is not None:
                 resource_pack_metadata = self._install_resource_pack(

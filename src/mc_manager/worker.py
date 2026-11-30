@@ -75,38 +75,22 @@ class Worker:
     def claim_one(self) -> str | None:
         now = datetime.now(UTC)
         with self.database.session_factory() as session:
-            candidates = list(
-                session.scalars(
-                    select(TaskRecord.task_id)
-                    .where(
-                        TaskRecord.next_attempt_at <= now,
-                        or_(
-                            TaskRecord.status == TaskStatus.PENDING,
-                            and_(
-                                TaskRecord.status == TaskStatus.RUNNING,
-                                TaskRecord.lease_expires_at < now,
-                            ),
-                        ),
-                    )
-                    .order_by(TaskRecord.created_at)
-                    .limit(10)
-                ).all()
+            claimable = or_(
+                TaskRecord.status == TaskStatus.PENDING,
+                and_(TaskRecord.status == TaskStatus.RUNNING, TaskRecord.lease_expires_at < now),
             )
+            candidates = session.scalars(
+                select(TaskRecord.task_id)
+                .where(TaskRecord.next_attempt_at <= now, claimable)
+                .order_by(TaskRecord.created_at)
+                .limit(10)
+            ).all()
             for task_id in candidates:
                 result = cast(
                     CursorResult[Any],
                     session.execute(
                         update(TaskRecord)
-                        .where(
-                            TaskRecord.task_id == task_id,
-                            or_(
-                                TaskRecord.status == TaskStatus.PENDING,
-                                and_(
-                                    TaskRecord.status == TaskStatus.RUNNING,
-                                    TaskRecord.lease_expires_at < now,
-                                ),
-                            ),
-                        )
+                        .where(TaskRecord.task_id == task_id, claimable)
                         .values(
                             status=TaskStatus.RUNNING,
                             claimed_by=self.worker_id,
