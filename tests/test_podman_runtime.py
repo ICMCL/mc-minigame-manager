@@ -46,7 +46,7 @@ def test_podman_start_uses_rootless_safe_flags(tmp_path: Path) -> None:
         container_name="mc-run-id",
         game_path=active,
         port=30000,
-        image="eclipse-temurin:17-jre",
+        image="eclipse-temurin:17-jdk",
         java_memory="2g",
         paper_jar=jar,
     )

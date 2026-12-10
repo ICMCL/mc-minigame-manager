@@ -92,3 +92,16 @@ def test_parses_default_operators() -> None:
 def test_rejects_invalid_default_operators(value: str) -> None:
     with pytest.raises(ValidationError, match="MC_DEFAULT_OPERATORS_JSON"):
         Settings(default_operators_json=value)
+
+
+def test_default_java_images_use_jdk_tags() -> None:
+    settings = Settings()
+
+    assert settings.java_images == {
+        8: "eclipse-temurin:8-jdk",
+        11: "eclipse-temurin:11-jdk",
+        16: "eclipse-temurin:16-jdk",
+        17: "eclipse-temurin:17-jdk",
+        21: "eclipse-temurin:21-jdk",
+        25: "eclipse-temurin:25-jdk",
+    }

@@ -86,9 +86,9 @@ class Settings(BaseSettings):
     podman_binary: str = "/usr/bin/podman"
     container_pull_timeout_seconds: int = Field(default=900, ge=30)
     java_images_json: str = (
-        '{"8":"eclipse-temurin:8-jre","11":"eclipse-temurin:11-jre",'
-        '"16":"eclipse-temurin:16-jre","17":"eclipse-temurin:17-jre",'
-        '"21":"eclipse-temurin:21-jre","25":"eclipse-temurin:25-jre"}'
+        '{"8":"eclipse-temurin:8-jdk","11":"eclipse-temurin:11-jdk",'
+        '"16":"eclipse-temurin:16-jdk","17":"eclipse-temurin:17-jdk",'
+        '"21":"eclipse-temurin:21-jdk","25":"eclipse-temurin:25-jdk"}'
     )
     container_memory: str = "2g"
     container_cpus: float = Field(default=2.0, gt=0)
