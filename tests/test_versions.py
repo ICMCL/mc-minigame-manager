@@ -1,13 +1,16 @@
 import gzip
 import io
+import struct
 import zipfile
 from pathlib import Path
 
 import nbtlib
 import pytest
 
+from mc_manager.errors import ValidationError
 from mc_manager.services.versions import (
     MAX_LEVEL_DAT_BYTES,
+    inspect_map_archive,
     read_data_version,
     read_minecraft_version_from_zip,
     required_java_major,
@@ -126,3 +129,49 @@ def test_version_reader_rejects_oversized_gzip_payload(tmp_path: Path) -> None:
     )
 
     assert read_minecraft_version_from_zip(archive) is None
+
+
+def test_inspect_map_archive_reports_specific_failure_reasons(tmp_path: Path) -> None:
+    for name, content, code, pattern in [
+        ("fake.zip", b"Rar!\x1a\x07\x01\x00bad", "invalid_zip", "RAR"),
+        ("pack.zip", map_archive({"pack.mcmeta": b"{}"}), "invalid_map", r"pack\.mcmeta"),
+        (
+            "mac.zip",
+            map_archive(
+                {
+                    "Server/world/level.dat": level_dat("1.20.4", compressed=True),
+                    "__MACOSX/._S": b"x",
+                }
+            ),
+            "ambiguous_world_root",
+            "__MACOSX",
+        ),
+        (
+            "conflict.zip",
+            map_archive(
+                {
+                    "level.dat": level_dat("1.20.4", compressed=True),
+                    "world/other.txt": b"x",
+                }
+            ),
+            "ambiguous_world_root",
+            "world",
+        ),
+    ]:
+        path = tmp_path / name
+        path.write_bytes(content)
+        with pytest.raises(ValidationError, match=pattern) as err:
+            inspect_map_archive(path)
+        assert err.value.code == code
+
+    bedrock_dat = struct.pack("<II", 10, 4) + b"\x0a\x00\x00\x00"
+    for name, entry, code, snippet in [
+        ("snapshot.zip", level_dat("24w14a", compressed=True), "mc_version_unsupported", "24w14a"),
+        ("bedrock.zip", bedrock_dat, "mc_version_required", "基岩版"),
+    ]:
+        path = tmp_path / name
+        path.write_bytes(map_archive({"level.dat": entry}))
+        result = inspect_map_archive(path)
+        assert result.mc_version is None and result.version_error_code == code
+        assert result.version_error_message is not None and snippet in result.version_error_message
+

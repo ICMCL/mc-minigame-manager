@@ -30,7 +30,7 @@ def app_state(client: TestClient) -> State:
     return cast(FastAPI, client.app).state
 
 
-def make_versioned_map_zip(version: str) -> bytes:
+def make_versioned_level_dat(version: str) -> bytes:
     document = nbtlib.File(
         {
             "Data": nbtlib.Compound(
@@ -43,7 +43,11 @@ def make_versioned_map_zip(version: str) -> bytes:
     )
     output = io.BytesIO()
     document.write(output)
-    return make_map_zip({"level.dat": gzip.compress(output.getvalue())})
+    return gzip.compress(output.getvalue())
+
+
+def make_versioned_map_zip(version: str) -> bytes:
+    return make_map_zip({"level.dat": make_versioned_level_dat(version)})
 
 
 def run_task(client: TestClient, worker: Worker, task_id: str) -> dict:
@@ -1651,3 +1655,37 @@ def test_backup_failure_releases_stopped_game(
     port = next(item for item in status_body["ports"] if item["port"] == start["port"])
     assert port["state"] == "free"
     assert port["game_id"] is None
+
+
+def test_map_upload_explains_specific_import_failures(
+    app_client: tuple[TestClient, Worker, FakeRuntime],
+) -> None:
+    client, _worker, _runtime = app_client
+    cases = [
+        ({"name": "Fake"}, b"Rar!\x1a\x07\x00bad", "invalid_zip", "RAR"),
+        ({"name": "Pack"}, make_resource_pack_zip(), "invalid_map", "pack.mcmeta"),
+        (
+            {"name": "Bundled", "paper_build": "497"},
+            make_map_zip(
+                {
+                    "world/level.dat": make_versioned_level_dat("1.20.4"),
+                    "resources.zip": make_resource_pack_zip(),
+                }
+            ),
+            "resource_pack_base_url_missing",
+            "内置的 resources.zip",
+        ),
+        (
+            {"name": "Conflict", "mc_version": "1.20.4", "paper_build": "497"},
+            make_map_zip({"level.dat": b"a", "world/other.txt": b"b"}),
+            "ambiguous_world_root",
+            "world",
+        ),
+    ]
+    for data, payload, code, snippet in cases:
+        resp = client.post(
+            "/api/maps", data=data, files={"map": ("map.zip", payload, "application/zip")}
+        )
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == code
+        assert snippet in resp.json()["error"]["message"]

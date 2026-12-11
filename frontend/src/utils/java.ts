@@ -1,4 +1,4 @@
-const VERSION_PATTERN = /^\s*(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?\s*$/
+export const VERSION_PATTERN = /^\s*(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?\s*$/
 const VERSION_IN_TEXT = /(?:^|[^0-9])((?:1|26)\.\d+(?:\.\d+)?(?:-(?:pre\d+|rc-?\d+))?)(?=$|[^0-9])/g
 
 export function requiredJavaMajor(mcVersion: string): number | null {

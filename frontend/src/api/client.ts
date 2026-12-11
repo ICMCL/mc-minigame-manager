@@ -55,12 +55,17 @@ export const tokenSession = {
 }
 
 function createIdempotencyKey(): string {
-  return crypto.randomUUID()
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
 }
 
 function shouldRetainIdempotencyKey(error: ApiError): boolean {
   return (
-    (error.status === 0 && error.code !== 'upload_canceled')
+    error.code === 'network_error'
     || error.status === 408
     || error.status === 425
     || error.status === 429
@@ -118,7 +123,9 @@ async function request<T>(
       ? 'HTTPS 代理拒绝了上传分片（413），请检查代理请求大小限制'
       : response.status === 502 || response.status === 504
         ? 'HTTPS 代理连接后端超时，请检查代理超时设置后重试'
-        : '请求失败，请稍后重试'
+        : response.status === 500
+          ? '服务器处理请求时发生内部错误（HTTP 500），请检查后端日志或稍后重试'
+          : `请求失败（HTTP ${response.status}），请稍后重试`
     const error = new ApiError(
       response.status,
       body?.error?.code ?? `http_${response.status}`,
@@ -225,6 +232,7 @@ interface InternalMapUploadInput extends MapUploadInput {
 }
 
 async function uploadMap(input: InternalMapUploadInput, onProgress: (value: number) => void): Promise<MapUploadResult> {
+  requireSubtleCrypto()
   const fingerprint = JSON.stringify({
     replaceMapId: input.replaceMapId ?? null,
     keepResourcePack: input.keepResourcePack ?? true,
@@ -255,7 +263,7 @@ async function uploadMap(input: InternalMapUploadInput, onProgress: (value: numb
   const idempotencyKey = saved?.fingerprint === fingerprint ? saved.key : createIdempotencyKey()
   const uploadId = saved?.fingerprint === fingerprint && saved.uploadId
     ? saved.uploadId
-    : crypto.randomUUID()
+    : createIdempotencyKey()
   sessionStorage.setItem(
     storageKey,
     JSON.stringify({ fingerprint, key: idempotencyKey, uploadId, chunks: saved?.chunks ?? {} }),
@@ -304,7 +312,16 @@ async function uploadMap(input: InternalMapUploadInput, onProgress: (value: numb
       while (cursor < chunks.length) {
         const chunk = chunks[cursor++]
         if (!chunk) return
-        const data = await chunk.blob.arrayBuffer()
+        let data: ArrayBuffer
+        try {
+          data = await chunk.blob.arrayBuffer()
+        } catch {
+          throw new ApiError(
+            0,
+            'file_unreadable',
+            '无法读取所选本地文件（文件可能已被移动、修改或无访问权限），请重新选择文件后再试',
+          )
+        }
         const checksum = await sha256Hex(data)
         await retryChunk(() => request<void>(
           `/api/uploads/${uploadId}/${chunk.kind}/${chunk.index}`,
@@ -396,7 +413,12 @@ async function savedChunksMatch(
     if (!file || !Number.isSafeInteger(index) || index < 0) return false
     const start = index * saved.chunkSize
     if (start >= file.size) return false
-    const data = await file.slice(start, start + saved.chunkSize).arrayBuffer()
+    let data: ArrayBuffer
+    try {
+      data = await file.slice(start, start + saved.chunkSize).arrayBuffer()
+    } catch {
+      return false
+    }
     if (await sha256Hex(data) !== expected) return false
   }
   return true
@@ -420,8 +442,19 @@ async function retryChunk(operation: () => Promise<void>) {
   throw lastError
 }
 
+function requireSubtleCrypto(): SubtleCrypto {
+  if (!globalThis.crypto?.subtle) {
+    throw new ApiError(
+      0,
+      'insecure_context',
+      '当前连接环境不支持分片校验（Web Crypto 不可用），请通过 HTTPS 或 localhost 访问管理台',
+    )
+  }
+  return globalThis.crypto.subtle
+}
+
 async function sha256Hex(data: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', data)
+  const digest = await requireSubtleCrypto().digest('SHA-256', data)
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')

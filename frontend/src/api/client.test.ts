@@ -336,4 +336,28 @@ describe('API client', () => {
     })
     expect(progress).toHaveBeenCalledWith(1)
   })
+
+  it('rejects insecure context before creating an upload session and deletes session on unreadable file', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    const originalCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', { randomUUID: () => originalCrypto.randomUUID() })
+    await expect(api.uploadMap({
+      mapFile: new File(['abc'], 'map.zip', { lastModified: 1 }),
+      name: 'Map',
+    }, vi.fn())).rejects.toMatchObject({ code: 'insecure_context' })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    vi.stubGlobal('crypto', originalCrypto)
+    fetchMock
+      .mockResolvedValueOnce(response({ upload_id: 'u-bad', chunk_size: 8, completed: false }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const unreadable = new File(['abc'], 'map.zip', { lastModified: 2 })
+    vi.spyOn(unreadable, 'slice').mockReturnValue({
+      arrayBuffer: () => Promise.reject(new DOMException('unreadable', 'NotReadableError')),
+    } as unknown as Blob)
+
+    await expect(api.uploadMap({ mapFile: unreadable, name: 'Map' }, vi.fn()))
+      .rejects.toMatchObject({ code: 'file_unreadable' })
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true)
+  })
 })

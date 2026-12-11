@@ -369,7 +369,12 @@ class ChunkedUploadStore:
     def _size(metadata: Mapping[str, object], key: str, required: bool) -> int:
         value = metadata.get(key, 0)
         if not isinstance(value, int) or isinstance(value, bool) or value < int(required):
-            raise ValidationError("upload_size_invalid", f"{key} 必须是有效字节数")
+            message = (
+                "地图压缩包文件为空 (0 字节), 无法导入"
+                if key == "map_size" and value == 0
+                else f"{key} 必须是有效字节数"
+            )
+            raise ValidationError("upload_size_invalid", message)
         return value
 
     def _target(

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '../api/client'
 import type { MapRecord } from '../api/types'
+import { makeTestMapZipFile, makeTestResourcePackZipFile } from '../testZipFixtures'
 import ReplaceMapDialog from './ReplaceMapDialog.vue'
 
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
@@ -25,10 +26,11 @@ it.each(['keep', 'remove', 'replace'])('uploads a map with resource pack mode: %
   const drop = (selector: string, file: File) => dialog.get(selector).trigger('drop', {
     dataTransfer: { types: ['Files'], files: [file] },
   })
-  const mapFile = new File(['world'], 'Castle-v2.zip')
-  const resourcePack = mode === 'replace' ? new File(['textures'], 'pack-v2.zip') : undefined
+  const mapFile = makeTestMapZipFile('Castle-v2.zip', '1.20.4')
+  const resourcePack = mode === 'replace' ? makeTestResourcePackZipFile('pack-v2.zip', 22) : undefined
   await drop('.drop-zone', mapFile)
   if (resourcePack) await drop('.resource-pack-picker', resourcePack)
+  await flushPromises()
   if (mode === 'remove') await dialog.get('.resource-pack-picker input[type="checkbox"]').setValue(false)
   await dialog.get('.dialog-actions .primary').trigger('click')
   await flushPromises()

@@ -171,12 +171,16 @@ def latest_stable_paper_build(
         selected = _select_build_id(candidate_builds, allow_unstable=allow_unstable)
         if selected is not None:
             return str(selected)
+    stripped = mc_version.strip()
     raise ValidationError(
         "paper_build_not_found",
         (
-            "该 Minecraft 版本没有可用的 Paper build"
+            f"Minecraft {stripped} 没有可用的 Paper build"
             if allow_unstable
-            else "该 Minecraft 版本没有可用的稳定 Paper build"
+            else (
+                f"Minecraft {stripped} 没有可用的稳定 Paper build "
+                "(可在后端开启 MC_ALLOW_UNSTABLE_PAPER 或指定自定义 Paper JAR)"
+            )
         ),
     )
 

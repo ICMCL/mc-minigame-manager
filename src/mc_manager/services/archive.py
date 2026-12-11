@@ -1,37 +1,132 @@
+import errno
 import json
+import lzma
 import shutil
 import stat
 import struct
 import unicodedata
 import zipfile
 import zlib
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import IO, cast
 
 from mc_manager.config import Settings
 from mc_manager.errors import ValidationError
+
+_ARCHIVE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"Rar!\x1a\x07", "RAR"),
+    (b"7z\xbc\xaf\x27\x1c", "7z"),
+    (b"\x1f\x8b", "GZ/TAR.GZ"),
+    (b"\xfd7zXZ\x00", "XZ/TAR.XZ"),
+    (b"\x28\xb5\x2f\xfd", "Zstandard"),
+)
+
+
+def describe_invalid_zip(archive: Path, *, label: str = "地图文件") -> str:
+    try:
+        if archive.stat().st_size == 0:
+            return f"上传的{label}为空 (0 字节), 无法导入"
+        with archive.open("rb") as handle:
+            header = handle.read(8)
+    except OSError:
+        return f"无法读取上传的{label}"
+    for magic, fmt in _ARCHIVE_SIGNATURES:
+        if header.startswith(magic):
+            return f"上传的{label}是 {fmt} 压缩包而非 ZIP, 请重新打包为标准 ZIP 格式"
+    return f"上传的{label}不是有效的 ZIP 压缩包, 或文件已损坏"
+
+
+def open_zip_archive(
+    archive: Path, *, code: str = "invalid_zip", label: str = "地图文件"
+) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(archive)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile) as error:
+        raise ValidationError(code, describe_invalid_zip(archive, label=label)) from error
+    except OSError as error:
+        raise ValidationError(code, f"无法读取上传的{label}") from error
+
+
+def validate_archive_entry_name(name: str) -> PurePosixPath:
+    normalized = name.replace("\\", "/")
+    if any(unicodedata.category(character) == "Cc" for character in normalized):
+        raise ValidationError("unsafe_archive_path", "压缩包路径不能包含控制字符")
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise ValidationError("unsafe_archive_path", f"压缩包包含非法路径: {name}")
+    if path.parts[0].endswith(":"):
+        raise ValidationError("unsafe_archive_path", f"压缩包包含绝对路径: {name}")
+    return path
+
+
+def validate_zip_entry(
+    info: zipfile.ZipInfo,
+    *,
+    encrypted_code: str = "encrypted_archive",
+    label: str = "压缩包",
+) -> PurePosixPath:
+    relative = validate_archive_entry_name(info.filename)
+    if info.flag_bits & 0x1:
+        raise ValidationError(
+            encrypted_code, f"{label}包含加密文件: {info.filename}"
+        )
+    file_type = stat.S_IFMT(info.external_attr >> 16)
+    if file_type == stat.S_IFLNK:
+        raise ValidationError("symlink_not_allowed", f"{label}中禁止符号链接")
+    if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
+        raise ValidationError("special_file_not_allowed", f"{label}中禁止特殊文件")
+    return relative
+
+
+@contextmanager
+def open_zip_member(
+    bundle: zipfile.ZipFile, info: zipfile.ZipInfo
+) -> Generator[IO[bytes], None, None]:
+    try:
+        with bundle.open(info) as source:
+            yield source
+    except ValidationError:
+        raise
+    except NotImplementedError as error:
+        raise ValidationError(
+            "unsupported_zip_compression",
+            "地图压缩包使用了不支持的压缩算法 (如 Deflate64), "
+            f"请使用标准 ZIP 重新打包: {info.filename}",
+        ) from error
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        EOFError,
+        RuntimeError,
+    ) as error:
+        raise ValidationError(
+            "corrupted_archive", f"地图压缩包已损坏, 无法解压: {info.filename}"
+        ) from error
+
+
+def read_zip_member(
+    bundle: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int
+) -> bytes:
+    try:
+        with open_zip_member(bundle, info) as source:
+            return source.read(max_bytes)
+    except OSError as error:
+        raise ValidationError(
+            "corrupted_archive", f"地图压缩包已损坏, 无法解压: {info.filename}"
+        ) from error
 
 
 class SafeZipExtractor:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    @staticmethod
-    def _validate_name(name: str) -> PurePosixPath:
-        normalized = name.replace("\\", "/")
-        if any(unicodedata.category(character) == "Cc" for character in normalized):
-            raise ValidationError("unsafe_archive_path", "压缩包路径不能包含控制字符")
-        path = PurePosixPath(normalized)
-        if path.is_absolute() or ".." in path.parts or not path.parts:
-            raise ValidationError("unsafe_archive_path", f"压缩包包含非法路径: {name}")
-        if path.parts[0].endswith(":"):
-            raise ValidationError("unsafe_archive_path", f"压缩包包含绝对路径: {name}")
-        return path
-
     def extract(self, archive: Path, destination: Path) -> None:
         destination.mkdir(parents=True, exist_ok=False)
         try:
-            with zipfile.ZipFile(archive) as bundle:
+            with open_zip_archive(archive) as bundle:
                 infos = bundle.infolist()
                 if len(infos) > self.settings.max_archive_files:
                     raise ValidationError("too_many_files", "压缩包文件数量超过限制")
@@ -46,26 +141,53 @@ class SafeZipExtractor:
                         f"ZIP 总压缩比 {ratio:.1f} 超过安全限制 "
                         f"{self.settings.max_compression_ratio:g}",
                     )
+                extracted_total = 0
                 for info in infos:
-                    relative = self._validate_name(info.filename)
-                    mode = info.external_attr >> 16
-                    file_type = stat.S_IFMT(mode)
-                    if file_type == stat.S_IFLNK:
-                        raise ValidationError("symlink_not_allowed", "压缩包中禁止符号链接")
-                    if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
-                        raise ValidationError("special_file_not_allowed", "压缩包中禁止特殊文件")
+                    relative = validate_zip_entry(info, label="压缩包")
                     if info.file_size > self.settings.max_single_file_bytes:
                         raise ValidationError(
                             "file_too_large", f"文件超过大小限制: {info.filename}"
                         )
-
                     target = destination.joinpath(*relative.parts)
-                    if info.is_dir():
-                        target.mkdir(parents=True, exist_ok=True)
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with bundle.open(info) as source, target.open("xb") as output:
-                        shutil.copyfileobj(source, output, length=1024 * 1024)
+                    try:
+                        if info.is_dir():
+                            target.mkdir(parents=True, exist_ok=True)
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        extracted_file = 0
+                        with open_zip_member(bundle, info) as source, target.open("xb") as output:
+                            while chunk := source.read(1024 * 1024):
+                                extracted_file += len(chunk)
+                                extracted_total += len(chunk)
+                                if extracted_file > self.settings.max_single_file_bytes:
+                                    raise ValidationError(
+                                        "file_too_large", f"文件超过大小限制: {info.filename}"
+                                    )
+                                if extracted_total > self.settings.max_extracted_bytes:
+                                    raise ValidationError(
+                                        "archive_too_large", "压缩包展开后超过总大小限制"
+                                    )
+                                output.write(chunk)
+                    except ValidationError:
+                        raise
+                    except (FileExistsError, IsADirectoryError, NotADirectoryError) as error:
+                        raise ValidationError(
+                            "duplicate_archive_entry",
+                            f"地图压缩包中存在重复或路径冲突的文件: {info.filename}",
+                        ) from error
+                    except OSError as error:
+                        if error.errno == errno.ENOSPC:
+                            raise ValidationError(
+                                "storage_full", "服务器存储空间不足, 无法解压导入地图"
+                            ) from error
+                        if error.errno in {errno.ENAMETOOLONG, errno.EINVAL}:
+                            raise ValidationError(
+                                "unsafe_archive_path",
+                                f"压缩包文件路径过长或无效: {info.filename}",
+                            ) from error
+                        raise ValidationError(
+                            "archive_extract_failed", f"解压地图文件失败: {info.filename}"
+                        ) from error
         except Exception:
             shutil.rmtree(destination, ignore_errors=True)
             raise
@@ -75,35 +197,30 @@ class SafeZipExtractor:
             raise ValidationError(
                 "resource_pack_too_large", "客户端资源包不能超过 250 MiB"
             )
-        try:
-            bundle = zipfile.ZipFile(archive)
-        except zipfile.BadZipFile as error:
-            raise ValidationError(
-                "resource_pack_invalid_zip", "客户端资源包不是有效的 ZIP"
-            ) from error
-        with bundle:
+        with open_zip_archive(
+            archive, code="resource_pack_invalid_zip", label="客户端资源包"
+        ) as bundle:
             infos = bundle.infolist()
             if len(infos) > self.settings.max_archive_files:
                 raise ValidationError("too_many_files", "资源包文件数量超过限制")
             metadata_entries: list[zipfile.ZipInfo] = []
+            nested_meta: str | None = None
+            has_level_dat = False
             total = 0
             compressed_total = 0
             for info in infos:
-                relative = self._validate_name(info.filename)
-                if info.flag_bits & 0x1:
-                    raise ValidationError(
-                        "encrypted_resource_pack", "客户端资源包不能包含加密文件"
-                    )
-                mode = info.external_attr >> 16
-                file_type = stat.S_IFMT(mode)
-                if file_type == stat.S_IFLNK:
-                    raise ValidationError("symlink_not_allowed", "资源包中禁止符号链接")
-                if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
-                    raise ValidationError("special_file_not_allowed", "资源包中禁止特殊文件")
+                relative = validate_zip_entry(
+                    info, encrypted_code="encrypted_resource_pack", label="客户端资源包"
+                )
                 total += info.file_size
                 compressed_total += info.compress_size
                 if relative.parts == ("pack.mcmeta",):
                     metadata_entries.append(info)
+                elif not info.is_dir():
+                    if relative.name == "pack.mcmeta" and nested_meta is None:
+                        nested_meta = relative.as_posix()
+                    elif relative.name == "level.dat":
+                        has_level_dat = True
 
             metadata_info = metadata_entries[0] if len(metadata_entries) == 1 else None
             raw_metadata: bytes | None = None
@@ -121,10 +238,23 @@ class SafeZipExtractor:
                 )
 
             if len(metadata_entries) != 1 or metadata_info is None:
-                raise ValidationError(
-                    "resource_pack_metadata_invalid",
-                    "资源包 ZIP 根目录必须且只能包含一个 pack.mcmeta",
+                detail = (
+                    "资源包 ZIP 根目录包含重复的 pack.mcmeta"
+                    if len(metadata_entries) > 1
+                    else (
+                        "资源包 ZIP 根目录未找到 pack.mcmeta "
+                        f"(检测到位于“{nested_meta}”, 请直接打包资源包根目录内容, "
+                        "不要多套一层文件夹)"
+                    )
+                    if nested_meta is not None
+                    else (
+                        "资源包 ZIP 根目录未找到 pack.mcmeta "
+                        "(检测到 level.dat, 这似乎是世界存档而非玩家资源包)"
+                    )
+                    if has_level_dat
+                    else "资源包 ZIP 根目录必须且只能包含一个 pack.mcmeta"
                 )
+                raise ValidationError("resource_pack_metadata_invalid", detail)
             if raw_metadata is None and metadata_size > 1024 * 1024:
                 raw_metadata, metadata_size = self._scan_raw_resource_pack(
                     archive, infos, metadata_info, compressed_total

@@ -8,7 +8,7 @@ import secrets
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Sequence
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -21,6 +21,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, selectinload
@@ -77,8 +78,8 @@ from mc_manager.services.storage import Storage
 from mc_manager.services.tasks import LIVE_STATES, TaskService
 from mc_manager.services.uploads import ChunkedUploadStore
 from mc_manager.services.versions import (
+    inspect_map_archive,
     read_data_version,
-    read_minecraft_version_from_zip,
     required_java_major,
 )
 
@@ -178,11 +179,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def validation_error_handler(
         _request: Request, error: RequestValidationError
     ) -> JSONResponse:
+        raw_errors = error.errors()
         return _error_response(
             422,
             "request_validation_failed",
-            "请求参数校验失败",
-            details={"errors": jsonable_encoder(error.errors(), custom_encoder={ValueError: str})},
+            _format_validation_errors(raw_errors, "请求参数校验失败"),
+            details={"errors": jsonable_encoder(raw_errors, custom_encoder={ValueError: str})},
         )
 
     @app.exception_handler(OperationalError)
@@ -350,6 +352,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             (filename, sha256),
         )
 
+    async def resolve_uploaded_map_version(
+        map_path: Path, submitted_version: str
+    ) -> tuple[str, int]:
+        inspection = await to_thread.run_sync(
+            partial(
+                inspect_map_archive,
+                map_path,
+                max_files=resolved_settings.max_archive_files,
+            )
+        )
+        detected = inspection.mc_version
+        submitted = submitted_version.strip()
+        if detected and submitted and detected != submitted:
+            raise ValidationError(
+                "mc_version_mismatch",
+                f"level.dat 显示版本为 {detected}, 与填写的 {submitted} 不一致",
+            )
+        mc_version = detected or submitted
+        if not mc_version:
+            raise ValidationError(
+                inspection.version_error_code or "mc_version_required",
+                inspection.version_error_message or "无法从 level.dat 读取 Minecraft 版本",
+            )
+        try:
+            return mc_version, required_java_major(mc_version)
+        except ValueError as error:
+            raise ValidationError("mc_version_unsupported", str(error)) from error
+
     async def import_saved_map(
         map_path: Path,
         resource_pack_path: Path | None,
@@ -366,30 +396,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "上传已有世界时不能设置种子、世界类型或生成结构",
             )
         map_digest, _ = await to_thread.run_sync(_file_digests, map_path)
-        detected_version = await to_thread.run_sync(
-            read_minecraft_version_from_zip, map_path
+        fields["mc_version"], java_major = await resolve_uploaded_map_version(
+            map_path, fields.get("mc_version", "")
         )
-        submitted_version = fields.get("mc_version", "").strip()
-        if detected_version and submitted_version and detected_version != submitted_version:
-            raise ValidationError(
-                "mc_version_mismatch",
-                f"level.dat 显示版本为 {detected_version}, 与填写的 {submitted_version} 不一致",
-            )
-        fields["mc_version"] = detected_version or submitted_version
-        if not fields["mc_version"]:
-            raise ValidationError(
-                "mc_version_required",
-                "无法从 level.dat 读取 Minecraft 版本",
-            )
-
         resource_pack_import, resource_pack_digest = await build_resource_pack_import(
             resource_pack_path, fields
         )
-
-        try:
-            java_major = required_java_major(fields["mc_version"])
-        except ValueError as error:
-            raise ValidationError("mc_version_unsupported", str(error)) from error
         requested_paper_build = fields.get("paper_build", "").strip()
         hash_fields = dict(fields)
         paper_url = fields.get("paper_url", "").strip()
@@ -465,26 +477,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             existing_paper_url = existing.paper_url
             existing_paper_sha256 = existing.paper_sha256
 
-        detected_version = await to_thread.run_sync(
-            read_minecraft_version_from_zip, map_path
+        mc_version, java_major = await resolve_uploaded_map_version(
+            map_path, fields.get("mc_version", "")
         )
-        submitted_version = fields.get("mc_version", "").strip()
-        if detected_version and submitted_version and detected_version != submitted_version:
-            raise ValidationError(
-                "mc_version_mismatch",
-                f"level.dat 显示版本为 {detected_version}, 与填写的 {submitted_version} 不一致",
-            )
-        mc_version = detected_version or submitted_version
-        if not mc_version:
-            raise ValidationError(
-                "mc_version_required",
-                "无法从 level.dat 读取 Minecraft 版本",
-            )
-        try:
-            java_major = required_java_major(mc_version)
-        except ValueError as error:
-            raise ValidationError("mc_version_unsupported", str(error)) from error
-
         resource_pack_import, _ = await build_resource_pack_import(
             resource_pack_path, fields
         )
@@ -1226,6 +1221,30 @@ def _parse_form_bool(value: str | None, default: bool) -> bool:
     raise ValidationError("invalid_boolean", f"无效的布尔值: {value}")
 
 
+def _format_validation_errors(errors: Sequence[Any], fallback: str) -> str:
+    if not errors or not isinstance(errors[0], dict):
+        return fallback
+    first = cast(dict[str, object], errors[0])
+    msg = str(first.get("msg") or "").strip().removeprefix("Value error, ").strip()
+    if not msg:
+        return fallback
+    raw_loc = first.get("loc")
+    loc = (
+        [
+            part
+            for p in cast(Sequence[object], raw_loc)
+            if (part := str(p)) not in {"body", "query", "path", "header"}
+        ]
+        if isinstance(raw_loc, Sequence) and not isinstance(raw_loc, (str, bytes))
+        else []
+    )
+    return (
+        f"{fallback} ({'.'.join(loc)}: {msg})"
+        if loc and not any("\u4e00" <= c <= "\u9fff" for c in msg)
+        else msg
+    )
+
+
 def _parse_server_settings(value: str | None) -> ServerSettings:
     if value is None or not value.strip():
         return ServerSettings()
@@ -1237,6 +1256,11 @@ def _parse_server_settings(value: str | None) -> ServerSettings:
         ) from error
     try:
         return ServerSettings.model_validate(payload)
+    except PydanticValidationError as error:
+        detail = _format_validation_errors(error.errors(), "参数格式无效")
+        raise ValidationError(
+            "server_settings_invalid", f"服务端设置无效: {detail}"
+        ) from error
     except ValueError as error:
         raise ValidationError("server_settings_invalid", str(error)) from error
 

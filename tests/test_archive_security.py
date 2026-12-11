@@ -177,3 +177,59 @@ def test_accepts_obfuscated_resource_pack_headers(
 
     assert SafeZipExtractor(settings).validate_resource_pack(source) == 84
 
+
+def test_extract_translates_archive_format_errors_to_validation_errors(
+    tmp_path: Path, settings: Settings
+) -> None:
+    extractor = SafeZipExtractor(settings)
+
+    rar = tmp_path / "disguised.zip"
+    rar.write_bytes(b"Rar!\x1a\x07\x00fake")
+    with pytest.raises(ValidationError, match="RAR") as rar_err:
+        extractor.extract(rar, tmp_path / "out-rar")
+    assert rar_err.value.code == "invalid_zip"
+
+    name = b"level.dat"
+    local = (
+        struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, 1, 0, 0, 0, 0, 1, 1, len(name), 0)
+        + name
+    )
+    central = (
+        struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02", 20, 20, 1, 0, 0, 0, 0, 1, 1, len(name), 0, 0, 0, 0, 0, 0,
+        )
+        + name
+    )
+    eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + 1, 0)
+    encrypted = tmp_path / "encrypted.zip"
+    encrypted.write_bytes(local + b"x" + central + eocd)
+    with pytest.raises(ValidationError, match="加密") as enc_err:
+        extractor.extract(encrypted, tmp_path / "out-enc")
+    assert enc_err.value.code == "encrypted_archive"
+
+    dup_buf = io.BytesIO()
+    with zipfile.ZipFile(dup_buf, "w") as archive:
+        archive.writestr("level.dat", b"one")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("level.dat", b"two")
+    duplicate = tmp_path / "duplicate.zip"
+    duplicate.write_bytes(dup_buf.getvalue())
+    with pytest.raises(ValidationError, match="重复或路径冲突") as dup_err:
+        extractor.extract(duplicate, tmp_path / "out-dup")
+    assert dup_err.value.code == "duplicate_archive_entry"
+
+    with pytest.raises(ValidationError, match="RAR") as pack_rar_err:
+        extractor.validate_resource_pack(rar)
+    assert pack_rar_err.value.code == "resource_pack_invalid_zip"
+
+    nested_buf = io.BytesIO()
+    with zipfile.ZipFile(nested_buf, "w") as archive:
+        archive.writestr("MyPack/pack.mcmeta", '{"pack":{"pack_format":22}}')
+    nested_pack = tmp_path / "nested-pack.zip"
+    nested_pack.write_bytes(nested_buf.getvalue())
+    with pytest.raises(ValidationError, match=r"MyPack/pack\.mcmeta") as nested_err:
+        extractor.validate_resource_pack(nested_pack)
+    assert nested_err.value.code == "resource_pack_metadata_invalid"
+
+

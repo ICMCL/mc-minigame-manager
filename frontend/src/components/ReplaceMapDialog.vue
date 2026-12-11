@@ -13,12 +13,15 @@ const emit = defineEmits<{ close: []; replaced: [result: MapUploadResult] }>()
 const keepResourcePack = ref(true)
 const {
   dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
-  paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy, error,
-  reset, pickZip, dragOver, dragLeave, dropZip, submitUpload, cancel,
+  paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy,
+  detectedMap, detectedPack, mapPrecheckError, packPrecheckError, hasPrecheckError,
+  errorTitle, error, bindErrorBanner,
+  reset, clearResourcePack, pickZip, dragOver, dragLeave, dropZip, submitUpload, cancel,
 } = useMapUploadDialog({
   confirmLeave: '地图仍在上传，离开将取消本次更新。确定继续吗？',
   waitMessage: '服务器正在校验并覆盖地图文件，请等待操作完成后再离开。',
   failureMessage: '地图更新失败',
+  importFailureMessage: '新地图文件无法导入',
   onClose: () => emit('close'),
   onUploaded: (result) => emit('replaced', result),
 })
@@ -49,7 +52,7 @@ async function submit() {
         <div class="mode-panel">
           <MapRequirements compact />
           <div class="upload-grid">
-            <label class="drop-zone" :class="{ 'drag-active': dragTarget === 'map' }"
+            <label class="drop-zone" :class="{ 'drag-active': dragTarget === 'map', 'drop-invalid': Boolean(mapPrecheckError) }"
               @dragover.stop="dragOver($event, 'map')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'map')">
               <input type="file" accept=".zip,application/zip" aria-label="选择新地图 ZIP" :disabled="busy" @change="pickZip($event, 'map')" />
               <span class="drop-icon" aria-hidden="true">⇧</span>
@@ -58,11 +61,14 @@ async function submit() {
             </label>
             <div class="form-stack">
               <div class="selection-summary"><strong>{{ map.name }}</strong><span>覆盖后保留原地图名称与设置</span></div>
-              <div class="selection-summary"><strong>当前版本 MC {{ map.mc_version }}</strong><span>自动从新 level.dat 识别版本</span></div>
+              <div class="selection-summary" :class="{ 'summary-invalid': Boolean(mapPrecheckError) }">
+                <strong>{{ mapPrecheckError ? '新地图预检未通过' : detectedMap?.mcVersion ? `新版本 MC ${detectedMap.mcVersion} · Java ${detectedMap.javaMajor}` : `当前版本 MC ${map.mc_version}` }}</strong>
+                <span>{{ mapPrecheckError ? '请查看下方诊断原因并更换有效的地图 ZIP' : detectedMap?.mcVersion ? `原版本 MC ${map.mc_version} · 已通过预检` : '前端预检 ZIP 结构与新 level.dat 版本' }}</span>
+              </div>
             </div>
           </div>
 
-          <section class="resource-pack-picker" :class="{ 'drag-active': dragTarget === 'resourcePack' }"
+          <section class="resource-pack-picker" :class="{ 'drag-active': dragTarget === 'resourcePack', 'drop-invalid': Boolean(packPrecheckError) }"
             @dragover.stop="dragOver($event, 'resourcePack')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'resourcePack')">
             <div class="resource-pack-heading">
               <div>
@@ -82,8 +88,8 @@ async function submit() {
             <div v-if="resourcePack" class="resource-pack-options">
               <div class="selected-pack">
                 <span>▣</span>
-                <div><strong>{{ resourcePack.name }}</strong><small>{{ formatBytes(resourcePack.size) }} · 上限 250 MiB</small></div>
-                <button type="button" aria-label="移除资源包" :disabled="busy" @click="resourcePack = null">×</button>
+                <div><strong>{{ resourcePack.name }}</strong><small>{{ formatBytes(resourcePack.size) }}{{ detectedPack?.packFormat ? ` · pack_format ${detectedPack.packFormat}` : '' }} · 上限 250 MiB</small></div>
+                <button type="button" aria-label="移除资源包" :disabled="busy" @click="clearResourcePack">×</button>
               </div>
               <label class="check-field"><input v-model="resourcePackRequired" type="checkbox" :disabled="busy" /><span><strong>要求玩家接受资源包</strong><small>拒绝后无法进入游戏。</small></span></label>
               <label class="field"><span>下载提示 <small>可选，最多 256 字</small></span><input v-model="resourcePackPrompt" maxlength="256" :disabled="busy" /></label>
@@ -105,10 +111,13 @@ async function submit() {
           </div>
           <div class="progress-track" :class="{ indeterminate: phase !== 'uploading' }"><span :style="{ width: `${progress * 100}%` }" /></div>
         </div>
-        <p v-if="error" role="alert" class="inline-error">{{ error }}</p>
+        <div v-if="error" :ref="bindErrorBanner" role="alert" class="inline-error">
+          <strong v-if="errorTitle" class="inline-error-title">{{ errorTitle }}</strong>
+          <span>{{ error }}</span>
+        </div>
         <div class="dialog-actions">
           <button class="button ghost" :disabled="phase === 'validating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button>
-          <button class="button primary" :disabled="busy || !mapFile" @click="submit">{{ busy ? '处理中…' : '上传并覆盖' }}</button>
+          <button class="button primary" :disabled="busy || !mapFile || hasPrecheckError" @click="submit">{{ busy ? '处理中…' : '上传并覆盖' }}</button>
         </div>
       </section>
     </div>
@@ -118,7 +127,4 @@ async function submit() {
 <style scoped>
 .replace-notice { margin: 0 0 14px; color: var(--muted); font-size: .92rem; line-height: 1.5; }
 .mode-panel { display: grid; gap: 16px; }
-.drop-zone.drag-active, .resource-pack-picker.drag-active { border-color: var(--green); background: #eef4e9; outline: 2px solid var(--green); }
-.drop-zone input { display: block; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-.drop-zone:focus-within, .resource-pack-file:focus-within { outline: 2px solid var(--green); }
 </style>
