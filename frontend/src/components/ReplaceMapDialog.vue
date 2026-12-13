@@ -13,7 +13,7 @@ const emit = defineEmits<{ close: []; replaced: [result: MapUploadResult] }>()
 const keepResourcePack = ref(true)
 const {
   dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
-  paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy,
+  progress, phase, busy,
   detectedMap, detectedPack, mapPrecheckError, packPrecheckError, hasPrecheckError,
   errorTitle, error, bindErrorBanner,
   reset, clearResourcePack, pickZip, dragOver, dragLeave, dropZip, submitUpload, cancel,
@@ -95,13 +95,6 @@ async function submit() {
               <label class="field"><span>下载提示 <small>可选，最多 256 字</small></span><input v-model="resourcePackPrompt" maxlength="256" :disabled="busy" /></label>
             </div>
           </section>
-        </div>
-
-        <button type="button" class="advanced-toggle" @click="artifactAdvanced = !artifactAdvanced">{{ artifactAdvanced ? '−' : '＋' }} 高级 Paper 制品设置</button>
-        <div v-if="artifactAdvanced" class="advanced-panel">
-          <label class="field"><span>固定 Paper build <small>留空时同版本沿用当前构建，跨版本自动选稳定版</small></span><input v-model="paperBuild" :placeholder="`当前 ${map.paper_build}`" :disabled="busy" /></label>
-          <label class="field"><span>Paper HTTPS URL</span><input v-model="paperUrl" placeholder="https://…/paper.jar" :disabled="busy" /></label>
-          <label class="field"><span>SHA-256</span><input v-model="paperSha256" maxlength="64" placeholder="64 位校验值" :disabled="busy" /></label>
         </div>
 
         <div v-if="busy" class="upload-progress">

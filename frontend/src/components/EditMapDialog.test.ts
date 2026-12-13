@@ -132,4 +132,23 @@ describe('EditMapDialog', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('edits and clears map description', async () => {
+    const update = vi.spyOn(api, 'updateMap')
+      .mockResolvedValueOnce({ ...map, description: '新地图简介' })
+      .mockResolvedValueOnce({ ...map, description: null })
+    const wrapper = render({ ...map, description: '旧简介' })
+    const textarea = wrapper.get('textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('旧简介')
+    await textarea.setValue('  新地图简介  ')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(1, 7, { name: 'Original', description: '新地图简介' })
+
+    await textarea.setValue('   ')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(2, 7, { name: 'Original', description: null })
+    wrapper.unmount()
+  })
 })

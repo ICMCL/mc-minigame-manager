@@ -369,10 +369,11 @@ function close() { if (!busy.value) emit('close') }
 
 <style scoped>
 .create-dialog { width: min(680px, 100%); max-height: calc(100vh - 36px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.create-head { padding: 20px 26px 14px; border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: flex-start; justify-content: space-between; }
+.create-head { flex-shrink: 0; padding: 20px 26px 14px; border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: flex-start; justify-content: space-between; }
 .create-head h2 { margin: 4px 0 0; font-size: 1.25rem; }
-.create-body { padding: 18px 26px; overflow-y: auto; display: grid; gap: 16px; }
-.create-foot { margin-top: 0; padding: 14px 26px 18px; border-top: 1px solid var(--line); background: #fff; }
+.create-body { flex: 1 1 auto; min-height: 0; padding: 18px 26px; overflow-y: auto; display: block; }
+.create-body > * + * { margin-top: 16px; }
+.create-foot { flex-shrink: 0; margin-top: 0; padding: 14px 26px 18px; border-top: 1px solid var(--line); background: #fff; }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .compact-field { margin: 0; }
 

@@ -326,3 +326,55 @@ def test_map_icon_detection_and_download(
     assert client.get(f"/api/maps/{without_icon_id}/icon").status_code == 404
     assert client.get(f"/api/maps/{invalid_icon_id}/icon").status_code == 404
 
+
+def test_map_description_create_update_replace_and_clear(
+    app_client: tuple[TestClient, Worker, FakeRuntime],
+) -> None:
+    client, _, _ = app_client
+    uploaded = client.post(
+        "/api/maps",
+        data={
+            "name": "Parkour Tower",
+            "mc_version": "1.20.4",
+            "paper_build": "497",
+            "description": "  2-6 人跑酷挑战\n注意不要摔落  ",
+        },
+        files={"map": ("parkour.zip", make_map_zip({"level.dat": b"v1"}), "application/zip")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    map_id = uploaded.json()["map_id"]
+    assert client.get(f"/api/maps/{map_id}").json()["description"] == "2-6 人跑酷挑战\n注意不要摔落"
+
+    # Replacing map files preserves existing description
+    replaced = client.put(
+        f"/api/maps/{map_id}",
+        data={"mc_version": "1.20.4"},
+        files={"map": ("parkour-v2.zip", make_map_zip({"level.dat": b"v2"}), "application/zip")},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["description"] == "2-6 人跑酷挑战\n注意不要摔落"
+
+    # Updating and clearing description via PATCH
+    edited = client.patch(f"/api/maps/{map_id}", json={"description": "已更新简介"})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["description"] == "已更新简介"
+
+    cleared = client.patch(f"/api/maps/{map_id}", json={"description": "   "})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["description"] is None
+
+    # Generated map also accepts description
+    generated = client.post(
+        "/api/maps/generated",
+        json={
+            "name": "Speedrun Seed",
+            "mc_version": "1.20.4",
+            "paper_build": "497",
+            "description": "随机速通模板",
+        },
+    )
+    assert generated.status_code == 201, generated.text
+    gen_id = generated.json()["map_id"]
+    assert client.get(f"/api/maps/{gen_id}").json()["description"] == "随机速通模板"
+
+

@@ -102,6 +102,11 @@ class MapRecord(Base):
         value = self.extra_metadata.get("resource_pack")
         return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
+    @property
+    def description(self) -> str | None:
+        value = self.extra_metadata.get("description")
+        return value if isinstance(value, str) and value else None
+
 
 class GameRecord(Base):
     __tablename__ = "games"

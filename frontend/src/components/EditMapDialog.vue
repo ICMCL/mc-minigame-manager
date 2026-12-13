@@ -10,12 +10,14 @@ const props = defineProps<{ open: boolean; map: MapRecord }>()
 const emit = defineEmits<{ close: []; saved: [map: MapRecord]; replaced: [result: MapUploadResult] }>()
 const replacing = ref(false)
 const name = ref('')
+const description = ref('')
 const settings = ref<ServerSettings>({ custom: {} })
 const required = ref(false)
 const prompt = ref('')
 const busy = ref(false)
 const error = ref('')
 const hasDraft = computed(() => name.value !== props.map.name
+  || description.value !== (props.map.description ?? '')
   || JSON.stringify(settings.value) !== JSON.stringify(props.map.server_settings)
   || required.value !== (props.map.resource_pack?.required ?? false)
   || prompt.value !== (props.map.resource_pack?.prompt ?? ''))
@@ -24,6 +26,7 @@ watch(() => props.open, (open) => {
   if (!open) return
   replacing.value = false
   name.value = props.map.name
+  description.value = props.map.description ?? ''
   settings.value = { ...props.map.server_settings, custom: { ...props.map.server_settings.custom } }
   required.value = props.map.resource_pack?.required ?? false
   prompt.value = props.map.resource_pack?.prompt ?? ''
@@ -37,6 +40,10 @@ async function save() {
   busy.value = true
   error.value = ''
   const input: UpdateMapInput = { name: name.value.trim() }
+  const nextDescription = description.value.trim() || null
+  if (nextDescription !== (props.map.description ?? null)) {
+    input.description = nextDescription
+  }
   if (JSON.stringify(settings.value) !== JSON.stringify(props.map.server_settings)) {
     input.server_settings = settings.value
   }
@@ -69,6 +76,7 @@ async function save() {
         </header>
         <fieldset :disabled="busy" class="edit-fields">
           <label class="field"><span>地图名称</span><input v-model="name" required maxlength="255" /></label>
+          <label class="field"><span>简介 / 备注 <small>可选</small></span><textarea v-model="description" rows="3" maxlength="2000" placeholder="填写地图玩法介绍、推荐人数或管理员备注" /></label>
           <template v-if="map.resource_pack">
             <h3>玩家资源包</h3>
             <label class="check-field"><input v-model="required" type="checkbox" /><span>要求玩家接受资源包</span></label>

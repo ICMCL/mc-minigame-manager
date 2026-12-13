@@ -30,6 +30,7 @@ RESOURCE_PACK_STORAGE_NAME = "resource-pack.zip"
 RESOURCE_PACK_METADATA_NAME = "metadata.json"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_MAP_ICON_BYTES = 4 * 1024 * 1024
+MAX_MAP_DESCRIPTION_LENGTH = 2000
 RESOURCE_PACK_PROPERTIES = {
     "resource-pack",
     "resource-pack-sha1",
@@ -103,6 +104,20 @@ class MapService:
                 "paper_artifact_incomplete", "paper_url 和 paper_sha256 必须同时提供"
             )
 
+    @staticmethod
+    def normalize_description(value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > MAX_MAP_DESCRIPTION_LENGTH:
+            raise ValidationError(
+                "map_description_too_long",
+                f"地图简介不能超过 {MAX_MAP_DESCRIPTION_LENGTH} 个字符",
+            )
+        return cleaned
+
     def prepare_import(
         self,
         session: Session,
@@ -117,9 +132,11 @@ class MapService:
         request_hash: str,
         source_type: MapSourceType = MapSourceType.UPLOADED,
         server_settings: Mapping[str, object] | None = None,
+        description: str | None = None,
     ) -> MapRecord:
         if not name.strip():
             raise ValidationError("name_required", "地图名称不能为空")
+        normalized_description = self.normalize_description(description)
         self._validate_runtime_metadata(
             mc_version=mc_version,
             paper_build=paper_build,
@@ -127,6 +144,10 @@ class MapService:
             paper_url=paper_url,
             paper_sha256=paper_sha256,
         )
+
+        extra_metadata: dict[str, object] = {}
+        if normalized_description is not None:
+            extra_metadata["description"] = normalized_description
 
         record = MapRecord(
             state=ResourceState.PREPARING,
@@ -140,7 +161,7 @@ class MapService:
             relative_path="pending",
             import_idempotency_key=idempotency_key,
             import_request_hash=request_hash,
-            extra_metadata={},
+            extra_metadata=extra_metadata,
             server_settings=dict(server_settings or {}),
         )
         session.add(record)
@@ -188,7 +209,10 @@ class MapService:
             )
             bundled.unlink(missing_ok=True)
             record.content_sha256, _ = self.storage.tree_digest(staging)
-            record.extra_metadata = {"resource_pack": resource_pack_metadata}
+            record.extra_metadata = {
+                **record.extra_metadata,
+                "resource_pack": resource_pack_metadata,
+            }
             self.storage.copy_tree_atomic(
                 staging, destination, prefix=f"publish-map-{record.map_id}"
             )
@@ -369,6 +393,14 @@ class MapService:
         try:
             if request.name is not None:
                 record.name = request.name
+            if "description" in fields:
+                updated_metadata = dict(record.extra_metadata)
+                normalized_description = self.normalize_description(request.description)
+                if normalized_description is None:
+                    updated_metadata.pop("description", None)
+                else:
+                    updated_metadata["description"] = normalized_description
+                record.extra_metadata = updated_metadata
             if request.server_settings is not None:
                 settings = request.server_settings.model_dump(mode="json", exclude_none=True)
                 apply_server_settings(properties_path, settings, inherited=record.server_settings)

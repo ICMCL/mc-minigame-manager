@@ -13,14 +13,15 @@ const emit = defineEmits<{ close: []; added: [mapId: number] }>()
 
 const mode = ref<'upload' | 'generated'>('upload')
 const mapName = ref('')
+const mapDescription = ref('')
 const guideOpen = ref(false)
 const {
   dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
-  paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy,
+  progress, phase, busy,
   detectedMap, detectedPack, mapPrecheckError, packPrecheckError, hasPrecheckError,
   actionErrorTitle, actionError, errorTitle, error, bindErrorBanner,
   reset, clearResourcePack, pickZip, dragOver, dragLeave, dropZip,
-  validatePaperArtifact, submitUpload, cancel, setActionError, notifyFailure,
+  submitUpload, cancel, setActionError, notifyFailure,
 } = useMapUploadDialog({
   confirmLeave: '地图仍在上传，离开将取消本次上传。确定继续吗？',
   waitMessage: '服务器正在创建地图模板，请等待操作完成后再离开。',
@@ -34,6 +35,7 @@ const {
 })
 
 const generatedName = ref('')
+const generatedDescription = ref('')
 const mcVersion = ref('')
 const versions = ref<CoreVersion[]>([])
 const versionsUnavailable = ref(false)
@@ -111,7 +113,9 @@ watch(() => props.open, async (open) => {
   guideOpen.value = false
   reset()
   mapName.value = ''
+  mapDescription.value = ''
   generatedName.value = ''
+  generatedDescription.value = ''
   mcVersion.value = ''
   settingsOpen.value = false
   uploadSettings.value = emptySettings()
@@ -142,16 +146,14 @@ watch(() => props.open, async (open) => {
 })
 
 async function submitGenerated() {
-  if (!generatedName.value.trim() || !mcVersion.value.trim() || !validatePaperArtifact()) return
+  if (!generatedName.value.trim() || !mcVersion.value.trim()) return
   setActionError('')
   phase.value = 'creating'
   try {
     const result = await api.generateMap({
       name: generatedName.value.trim(),
+      description: generatedDescription.value.trim() || undefined,
       mc_version: mcVersion.value.trim(),
-      paper_build: paperBuild.value.trim() || undefined,
-      paper_url: paperUrl.value.trim() || undefined,
-      paper_sha256: paperSha256.value.trim() || undefined,
       server_settings: generatedSettings.value,
     })
     phase.value = 'idle'
@@ -171,7 +173,10 @@ async function submit() {
     const name = mapName.value.trim()
     if (!name) return
     await submitUpload((files, onProgress) => api.uploadMap({
-      ...files, name, serverSettings: uploadSettings.value,
+      ...files,
+      name,
+      description: mapDescription.value.trim() || undefined,
+      serverSettings: uploadSettings.value,
     }, onProgress))
   } else {
     await submitGenerated()
@@ -185,10 +190,7 @@ async function submit() {
       <section class="dialog-card map-dialog" role="dialog" aria-modal="true" aria-labelledby="add-map-title">
         <header class="modal-head">
           <div class="modal-title-row">
-            <div>
-              <div class="eyebrow">Map template</div>
-              <h2 id="add-map-title">添加地图模板</h2>
-            </div>
+            <h2 id="add-map-title">添加地图模板</h2>
             <div class="modal-head-actions">
               <button
                 v-if="mode === 'upload'"
@@ -209,48 +211,53 @@ async function submit() {
         </header>
 
         <div class="modal-body">
-          <div v-if="mode === 'upload'" role="tabpanel" class="mode-panel upload-grid">
+          <div v-if="mode === 'upload'" role="tabpanel" class="mode-panel">
             <div v-if="guideOpen" class="compact-guide">
               <span>• 仅支持 Java 版世界 ZIP（含 <code>level.dat</code>），总大小上限 2 GiB</span>
               <span>• 自动从 <code>level.dat</code> 识别 MC 版本与所需 Java；支持同时开 Paper 或 Fabric 局</span>
               <span>• 可附带单个客户端资源包 ZIP（≤ 250 MiB），自动托管下发</span>
             </div>
 
-            <label
-              class="drop-zone map-drop"
-              :class="{
-                'has-file': Boolean(mapFile),
-                'drag-active': dragTarget === 'map',
-                'drop-invalid': Boolean(mapPrecheckError),
-              }"
-              @dragover.stop="dragOver($event, 'map')"
-              @dragleave="dragLeave"
-              @drop.stop="dropZip($event, 'map')"
-            >
-              <input type="file" accept=".zip,application/zip" aria-label="选择地图 ZIP" :disabled="busy" @change="pickZip($event, 'map')" />
-              <template v-if="!mapFile">
-                <span class="drop-icon" aria-hidden="true">⇧</span>
-                <strong>拖入 Java 版地图 ZIP，或点击选择</strong>
-                <small>自动识别 level.dat 版本 · 最大 2 GiB</small>
-              </template>
-              <template v-else>
-                <div class="file-picked-row">
+            <div class="upload-hero upload-grid">
+              <label
+                class="drop-zone map-drop"
+                :class="{
+                  'has-file': Boolean(mapFile),
+                  'drag-active': dragTarget === 'map',
+                  'drop-invalid': Boolean(mapPrecheckError),
+                }"
+                @dragover.stop="dragOver($event, 'map')"
+                @dragleave="dragLeave"
+                @drop.stop="dropZip($event, 'map')"
+              >
+                <input type="file" accept=".zip,application/zip" aria-label="选择地图 ZIP" :disabled="busy" @change="pickZip($event, 'map')" />
+                <template v-if="!mapFile">
+                  <span class="drop-icon" aria-hidden="true">⇧</span>
+                  <strong>拖入 Java 版地图 ZIP</strong>
+                  <small>或点击选择 · 自动识别版本 · ≤ 2 GiB</small>
+                </template>
+                <template v-else>
                   <div class="file-badge">▣</div>
-                  <div class="file-picked-meta">
-                    <strong>{{ mapFile.name }}</strong>
-                    <small>{{ formatBytes(mapFile.size) }} · 点击或重新拖入可更换</small>
-                  </div>
+                  <strong class="picked-name" :title="mapFile.name">{{ mapFile.name }}</strong>
+                  <small>{{ formatBytes(mapFile.size) }} · 点击或拖入更换</small>
                   <div class="selection-summary inline-chip" :class="{ 'summary-invalid': Boolean(mapPrecheckError) }">
                     <strong>{{ mapPrecheckError ? '预检未通过' : detectedMap?.mcVersion ? `Minecraft ${detectedMap.mcVersion} · Java ${detectedMap.javaMajor}` : '版本自动识别' }}</strong>
                   </div>
-                </div>
-              </template>
-            </label>
+                </template>
+              </label>
 
-            <label class="field compact-field">
-              <span>地图名称</span>
-              <input v-model="mapName" maxlength="255" required placeholder="例如：起床战争 · 空中堡垒" :disabled="busy" />
-            </label>
+              <div class="upload-meta-col">
+                <label class="field compact-field">
+                  <span>地图名称</span>
+                  <input v-model="mapName" maxlength="255" required placeholder="例如：起床战争 · 空中堡垒" :disabled="busy" />
+                </label>
+
+                <label class="field compact-field desc-field">
+                  <span>地图简介 / 备注 <small>可选</small></span>
+                  <textarea v-model="mapDescription" maxlength="2000" placeholder="例如：4~8 人团队对抗，开局请先分配队伍" :disabled="busy" />
+                </label>
+              </div>
+            </div>
 
             <section
               class="resource-pack-picker compact-pack"
@@ -309,6 +316,11 @@ async function submit() {
             </div>
             <p v-if="versionsUnavailable" class="field-note">版本目录暂时不可用，请手工填写版本号。</p>
 
+            <label class="field compact-field">
+              <span>地图简介 / 备注 <small>可选</small></span>
+              <textarea v-model="generatedDescription" rows="2" maxlength="2000" placeholder="例如：原版生存开荒或速通练习模板" :disabled="busy" />
+            </label>
+
             <div class="world-gen-card">
               <div class="card-kicker">世界生成参数 · 创建游戏首次启动时生成</div>
               <div class="seed-row">
@@ -350,17 +362,6 @@ async function submit() {
             </div>
           </section>
 
-          <div class="ops-row">
-            <button type="button" class="subtle-toggle" @click="artifactAdvanced = !artifactAdvanced">
-              {{ artifactAdvanced ? '▾ 收起' : '▸' }} 自定义 Paper 构建源（高级运维）
-            </button>
-            <div v-if="artifactAdvanced" class="ops-panel">
-              <label class="field compact-field"><span>固定 Paper build <small>留空自动选择</small></span><input v-model="paperBuild" placeholder="例如 497" /></label>
-              <label class="field compact-field"><span>Paper HTTPS URL</span><input v-model="paperUrl" placeholder="https://…/paper.jar" /></label>
-              <label class="field compact-field"><span>SHA-256</span><input v-model="paperSha256" maxlength="64" placeholder="64 位校验值" /></label>
-            </div>
-          </div>
-
           <div v-if="busy" class="upload-progress">
             <div>
               <span>{{ phase === 'uploading' ? '正在分片上传' : phase === 'validating' ? '服务器正在解压并校验' : '正在创建模板' }}</span>
@@ -393,48 +394,53 @@ async function submit() {
 </template>
 
 <style scoped>
-.map-dialog { width: min(660px, 100%); max-height: calc(100vh - 36px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.modal-head { padding: 22px 26px 16px; border-bottom: 1px solid var(--line); background: #fff; }
-.modal-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.modal-title-row h2 { margin: 4px 0 0; font-size: 1.25rem; }
+.map-dialog { width: min(680px, 100%); max-height: calc(100vh - 36px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.modal-head { flex-shrink: 0; padding: 16px 24px 14px; border-bottom: 1px solid var(--line); background: #fff; }
+.modal-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-title-row h2 { margin: 0; font-size: 1.2rem; }
 .modal-head-actions { display: flex; align-items: center; gap: 8px; }
 .pill-link { border: 1px solid var(--line); background: #f6f8f4; color: var(--muted); border-radius: 16px; padding: 5px 11px; font-size: .7rem; font-weight: 700; cursor: pointer; }
 .pill-link.active, .pill-link:hover { border-color: var(--green); color: var(--green); background: #edf4ec; }
 .mode-segmented { display: grid; grid-template-columns: 1fr 1fr; }
 .mode-segmented button { padding: 9px 14px; font-size: .78rem; }
 
-.modal-body { padding: 20px 26px; overflow-y: auto; display: grid; gap: 16px; }
-.mode-panel { display: grid; gap: 14px; }
+.modal-body { flex: 1 1 auto; min-height: 0; padding: 18px 24px 20px; overflow-y: auto; display: block; }
+.modal-body > * + * { margin-top: 14px; }
+.mode-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.map-dialog .upload-hero { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 14px; align-items: stretch; }
+.upload-meta-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
 .compact-guide { display: grid; gap: 5px; padding: 11px 14px; border-radius: 9px; background: #eef4eb; border: 1px solid #d5e2d0; font-size: .72rem; color: #304735; }
 .compact-field { margin: 0; }
+.desc-field { flex: 1 1 auto; display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+.compact-field textarea { width: 100%; border: 1px solid #d5ddd2; background: #fff; border-radius: 7px; padding: 10px 12px; color: var(--ink); outline: none; resize: vertical; min-height: 84px; line-height: 1.5; }
+.desc-field textarea { flex: 1 1 auto; height: 100%; resize: none; }
+.compact-field textarea:focus { border-color: #5f876a; box-shadow: 0 0 0 3px rgba(49, 112, 69, .08); }
 
-.map-drop { min-height: 118px; padding: 18px; position: relative; transition: border-color .18s, background .18s; }
-.map-drop.has-file { min-height: 78px; align-items: stretch; justify-content: center; text-align: left; background: #fff; border-style: solid; border-color: #c5d5c1; }
+.map-dialog .map-drop { width: 100%; min-height: 184px; height: 100%; padding: 18px 16px; border: 1.5px dashed #b7c8b6; border-radius: 11px; background: #f6f9f4; position: relative; transition: border-color .18s, background .18s; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 4px; }
+.map-dialog .map-drop.has-file { background: #fff; border-style: solid; border-color: #c5d5c1; }
 .map-drop input { display: block; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-.map-drop .drop-icon { font-size: 1.4rem; margin-bottom: 6px; }
-.file-picked-row { display: flex; align-items: center; gap: 12px; width: 100%; }
-.file-badge { width: 40px; height: 40px; border-radius: 8px; background: #e3eee0; color: var(--green); display: grid; place-items: center; font-size: 1.1rem; flex-shrink: 0; }
-.file-picked-meta { flex: 1; min-width: 0; }
-.file-picked-meta strong { display: block; font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-picked-meta small { display: block; margin-top: 2px; color: var(--muted); font-size: .68rem; }
-.inline-chip { padding: 6px 10px; border-radius: 6px; flex-shrink: 0; }
+.map-drop .drop-icon { font-size: 1.55rem; margin-bottom: 4px; line-height: 1; }
+.map-drop strong { font-size: .84rem; }
+.file-badge { width: 38px; height: 38px; border-radius: 8px; background: #e3eee0; color: var(--green); display: grid; place-items: center; font-size: 1.05rem; margin-bottom: 2px; }
+.picked-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-chip { margin-top: 6px; padding: 5px 10px; border-radius: 6px; max-width: 100%; }
 .inline-chip strong { font-size: .7rem; color: var(--green-dark); }
 
-.compact-pack { border: 1px dashed #c4d0c1; border-radius: 10px; padding: 10px 14px; background: #f8faf6; display: grid; gap: 10px; }
-.compact-pack.expanded { border-style: solid; background: #fff; }
+.map-dialog .compact-pack { margin: 0; border: 1px dashed #c4d0c1; border-radius: 10px; padding: 11px 14px; background: #f8faf6; display: grid; gap: 10px; }
+.map-dialog .compact-pack.expanded { border-style: solid; background: #fff; }
 .pack-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .pack-bar-label { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.pack-glyph { color: var(--green); font-size: 1rem; }
+.pack-glyph { color: var(--green); font-size: 1rem; flex-shrink: 0; }
 .pack-bar-label strong { display: block; font-size: .76rem; }
 .pack-bar-label small { font-weight: 400; color: var(--muted); margin-left: 4px; }
 .pack-hint { display: block; font-size: .67rem; color: var(--muted); margin-top: 2px; }
 .resource-pack-file { position: relative; overflow: hidden; flex-shrink: 0; }
 .resource-pack-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.resource-pack-options { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid #edf0ea; }
-.selected-pack { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 7px; background: #f3f6f0; }
+.resource-pack-options { display: grid; gap: 10px; margin-top: 0; padding-top: 10px; border-top: 1px solid #edf0ea; }
+.selected-pack { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 7px; background: #f3f6f0; border: 0; }
 .selected-pack strong { display: block; font-size: .76rem; }
 .selected-pack small { color: var(--muted); font-size: .67rem; }
-.remove-pack-btn { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--danger); font-size: 1.1rem; cursor: pointer; }
+.remove-pack-btn { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--danger); font-size: 1.1rem; cursor: pointer; margin-left: auto; }
 .pack-controls { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; }
 .check-inline { display: inline-flex; align-items: center; gap: 7px; font-size: .74rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .pack-prompt-input { height: 34px; border: 1px solid #d5ddd2; border-radius: 7px; padding: 0 10px; font-size: .74rem; }
@@ -450,20 +456,15 @@ async function submit() {
 .tri-pills-inline button { border: 0; background: transparent; border-radius: 5px; color: var(--muted); font-size: .72rem; font-weight: 600; cursor: pointer; }
 .tri-pills-inline button.active { background: #fff; color: var(--green-dark); font-weight: 700; box-shadow: 0 1px 4px rgba(23, 39, 29, .1); }
 
-.accordion-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; }
-.accordion-head { width: 100%; border: 0; background: #f8faf6; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; text-align: left; }
+.accordion-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.accordion-head { width: 100%; border: 0; border-radius: 9px; background: #f8faf6; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; text-align: left; }
 .accordion-head strong { display: block; font-size: .78rem; color: var(--ink); }
 .accordion-head small { display: block; font-size: .67rem; color: var(--muted); margin-top: 2px; }
 .accordion-badge { font-size: .68rem; font-weight: 700; color: var(--muted); background: #eaece7; padding: 4px 9px; border-radius: 12px; white-space: nowrap; }
 .accordion-badge.filled { background: #e1efe0; color: var(--green-dark); }
 .accordion-body { padding: 14px; border-top: 1px solid var(--line); }
 
-.ops-row { display: grid; gap: 10px; }
-.subtle-toggle { border: 0; background: none; color: var(--muted); font-size: .7rem; font-weight: 600; text-align: left; cursor: pointer; padding: 2px 0; }
-.subtle-toggle:hover { color: var(--green); }
-.ops-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px; border-radius: 8px; background: #f3f6f0; }
-
 .field-note { margin: -4px 0 0; color: var(--muted); font-size: .74rem; }
-.modal-foot { margin-top: 0; padding: 14px 26px 18px; border-top: 1px solid var(--line); background: #fff; }
-@media (max-width: 640px) { .two-col, .ops-panel, .pack-controls { grid-template-columns: 1fr; } .file-picked-row { flex-wrap: wrap; } }
+.modal-foot { flex-shrink: 0; margin-top: 0; padding: 14px 24px 16px; border-top: 1px solid var(--line); background: #fff; }
+@media (max-width: 640px) { .map-dialog .upload-hero, .two-col, .pack-controls { grid-template-columns: 1fr; } .map-dialog .map-drop { min-height: 120px; } }
 </style>

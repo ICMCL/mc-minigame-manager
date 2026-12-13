@@ -31,10 +31,6 @@ export function useMapUploadDialog(options: {
   const resourcePack = ref<File | null>(null)
   const resourcePackRequired = ref(false)
   const resourcePackPrompt = ref('')
-  const paperBuild = ref('')
-  const paperUrl = ref('')
-  const paperSha256 = ref('')
-  const artifactAdvanced = ref(false)
   const progress = ref(0)
   const phase = ref<'idle' | 'uploading' | 'validating' | 'creating'>('idle')
   const detectedMap = ref<{ mcVersion: string | null; javaMajor: number | null } | null>(null)
@@ -85,11 +81,10 @@ export function useMapUploadDialog(options: {
   function reset(existingPack?: ResourcePack | null) {
     seq.map += 1
     pending.map = dragTarget.value = mapFile.value = detectedMap.value = controller = null
-    mapPrecheckError.value = paperBuild.value = paperUrl.value = paperSha256.value = ''
+    mapPrecheckError.value = ''
     clearResourcePack()
     resourcePackRequired.value = existingPack?.required ?? false
     resourcePackPrompt.value = existingPack?.prompt ?? ''
-    artifactAdvanced.value = false
     progress.value = 0
     phase.value = 'idle'
   }
@@ -199,21 +194,8 @@ export function useMapUploadDialog(options: {
     if (target && transfer) selectZip(target, transfer.files)
   }
 
-  function validatePaperArtifact(): boolean {
-    if (Boolean(paperUrl.value.trim()) !== Boolean(paperSha256.value.trim())) {
-      setActionError('Paper URL 和 SHA-256 必须同时填写')
-      return false
-    }
-    if (paperSha256.value && !/^[a-fA-F0-9]{64}$/.test(paperSha256.value.trim())) {
-      setActionError('Paper SHA-256 必须是 64 位十六进制')
-      return false
-    }
-    return true
-  }
-
   async function submitUpload(send: SendUpload) {
     if (busy.value || !mapFile.value) return
-    if (!validatePaperArtifact()) return
     if (hasPrecheckError.value) return scrollErrorIntoView()
 
     setActionError('')
@@ -228,12 +210,9 @@ export function useMapUploadDialog(options: {
       if (hasPrecheckError.value) { phase.value = 'idle'; return scrollErrorIntoView() }
       const result = await send({
         mapFile: mapFile.value,
-        paperBuild: paperBuild.value.trim() || undefined,
         resourcePack: resourcePack.value ?? undefined,
         resourcePackRequired: resourcePackRequired.value,
         resourcePackPrompt: resourcePackPrompt.value.trim() || undefined,
-        paperUrl: paperUrl.value.trim() || undefined,
-        paperSha256: paperSha256.value.trim() || undefined,
         signal: currentController.signal,
       }, (value) => {
         progress.value = value
@@ -267,10 +246,10 @@ export function useMapUploadDialog(options: {
 
   return {
     dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
-    paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy,
+    progress, phase, busy,
     detectedMap, detectedPack, mapPrecheckError, packPrecheckError, hasPrecheckError,
     actionErrorTitle, actionError, errorTitle, error, bindErrorBanner,
     reset, clearResourcePack, pickZip, dragOver, dragLeave, dropZip,
-    validatePaperArtifact, submitUpload, cancel, setActionError, notifyFailure,
+    submitUpload, cancel, setActionError, notifyFailure,
   }
 }

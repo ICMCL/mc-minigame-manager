@@ -87,8 +87,9 @@ def _generated_map_hash(
     paper_url: str | None,
     paper_sha256: str | None,
     server_settings: dict[str, Any],
+    description: str | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, object] = {
         "type": "generated_map",
         "name": name.strip(),
         "mc_version": mc_version.strip(),
@@ -104,6 +105,8 @@ def _generated_map_hash(
         "paper_sha256": (paper_sha256 or "").strip().lower(),
         "server_settings": server_settings,
     }
+    if description:
+        payload["description"] = description
     encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -133,6 +136,9 @@ def map_import_hash(
             mode="json", exclude_none=True
         ),
     }
+    description = fields.get("description", "").strip()
+    if description:
+        payload["description"] = description
     encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -159,7 +165,9 @@ async def _resolve_paper_build(
             partial(ctx.resolve_latest_paper_build, mc_version, **kwargs)
         )
     except ValidationError as error:
-        if error.code == "paper_build_not_found" and supports_fabric(mc_version):
+        if error.code in {"paper_build_not_found", "papermc_unavailable"} and supports_fabric(
+            mc_version
+        ):
             return "auto"
         raise
 
@@ -265,6 +273,7 @@ async def _import_saved_map(
         java_major=java_major,
         server_settings=server_settings,
     )
+    description = MapService.normalize_description(fields.get("description"))
     return await to_thread.run_sync(
         _import_map,
         ctx.database,
@@ -280,6 +289,7 @@ async def _import_saved_map(
         import_hash,
         resource_pack_import,
         server_settings.model_dump(mode="json", exclude_none=True),
+        description,
     )
 
 
@@ -638,6 +648,7 @@ async def complete_chunked_upload(upload_id: str, ctx: CtxDependency) -> UploadR
             if key
             in {
                 "name",
+                "description",
                 "mc_version",
                 "paper_build",
                 "paper_url",
@@ -728,6 +739,7 @@ async def generate_map(
         paper_url=request.paper_url,
         paper_sha256=request.paper_sha256,
         server_settings=settings_payload,
+        description=request.description,
     )
     record = await to_thread.run_sync(
         _create_generated_map,
@@ -742,6 +754,7 @@ async def generate_map(
         idempotency_key,
         generated_hash,
         settings_payload,
+        request.description,
     )
     return UploadResult(map_id=record.map_id, name=record.name, mc_version=record.mc_version)
 
@@ -786,6 +799,7 @@ def _import_map(
     import_hash: str,
     resource_pack: ResourcePackImport | None,
     server_settings: dict[str, Any],
+    description: str | None = None,
 ) -> MapRecord:
     if idempotency_key:
         lock_digest = hashlib.sha256(idempotency_key.encode()).hexdigest()
@@ -811,6 +825,7 @@ def _import_map(
                 import_hash,
                 resource_pack,
                 server_settings,
+                description,
             )
     return _import_map_locked(
         database,
@@ -826,6 +841,7 @@ def _import_map(
         import_hash,
         resource_pack,
         server_settings,
+        description,
     )
 
 
@@ -843,6 +859,7 @@ def _import_map_locked(
     import_hash: str,
     resource_pack: ResourcePackImport | None,
     server_settings: dict[str, Any],
+    description: str | None = None,
 ) -> MapRecord:
     with database.session_factory() as session:
         if idempotency_key:
@@ -865,6 +882,7 @@ def _import_map_locked(
                 idempotency_key=idempotency_key,
                 request_hash=import_hash,
                 server_settings=server_settings,
+                description=description,
             )
             session.commit()
         except IntegrityError:
@@ -911,7 +929,8 @@ def _existing_map_import(
         record.content_sha256, _ = maps.storage.tree_digest(destination)
         record.data_version = read_data_version(destination)
         record.extra_metadata = {
-            "resource_pack": maps.recover_resource_pack_metadata(record.map_id, destination)
+            **record.extra_metadata,
+            "resource_pack": maps.recover_resource_pack_metadata(record.map_id, destination),
         }
         record.state = ResourceState.READY
         session.commit()
@@ -947,6 +966,7 @@ def _create_generated_map(
     idempotency_key: str | None,
     request_hash: str,
     server_settings: dict[str, Any],
+    description: str | None = None,
 ) -> MapRecord:
     lock_key = idempotency_key or f"generated:{request_hash}"
     lock_path = (
@@ -997,6 +1017,7 @@ def _create_generated_map(
                     request_hash=request_hash,
                     source_type=MapSourceType.GENERATED,
                     server_settings=server_settings,
+                    description=description,
                 )
                 session.commit()
             try:

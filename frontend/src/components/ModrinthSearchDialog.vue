@@ -144,7 +144,8 @@ function formatDownloads(n: number): string {
 .search-bar input, .search-bar select { height: 36px; border: 1px solid #d5ddd2; border-radius: 7px; padding: 0 10px; background: #fff; font-size: .78rem; }
 .search-subbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 24px 12px; background: #f8faf6; border-bottom: 1px solid var(--line); font-size: .68rem; color: var(--muted); }
 .default-check { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 600; cursor: pointer; white-space: nowrap; }
-.search-results { padding: 12px 24px 20px; overflow-y: auto; display: grid; gap: 10px; }
+.search-results { flex: 1 1 auto; min-height: 0; padding: 12px 24px 20px; overflow-y: auto; display: block; }
+.search-results > * + * { margin-top: 10px; }
 .loading-box { text-align: center; padding: 36px 0; color: var(--muted); font-size: .8rem; }
 .hit-row { display: grid; grid-template-columns: 44px 1fr auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .hit-icon { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; }

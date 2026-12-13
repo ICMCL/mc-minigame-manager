@@ -66,11 +66,13 @@ export interface MapRecord {
   created_at: string
   resource_pack: ResourcePack | null
   server_settings: ServerSettings
+  description?: string | null
   has_icon?: boolean
 }
 
 export interface UpdateMapInput {
   name?: string
+  description?: string | null
   server_settings?: ServerSettings
   resource_pack_required?: boolean
   resource_pack_prompt?: string | null
@@ -210,6 +212,7 @@ export interface MapUploadFiles {
 
 export interface MapUploadInput extends MapUploadFiles {
   name: string
+  description?: string
   serverSettings?: ServerSettings
 }
 
@@ -219,6 +222,7 @@ export interface MapReplaceInput extends MapUploadFiles {
 
 export interface GenerateMapInput {
   name: string
+  description?: string
   mc_version: string
   paper_build?: string
   paper_url?: string

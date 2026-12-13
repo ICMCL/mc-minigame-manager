@@ -12,6 +12,7 @@ import MapIconBanner from '../components/MapIconBanner.vue'
 import QueryError from '../components/QueryError.vue'
 import type { MapRecord } from '../api/types'
 import { useToastStore } from '../stores/toasts'
+import { mcVersionAtLeast } from '../utils/mcVersion'
 
 const queryClient = useQueryClient()
 const router = useRouter()
@@ -21,10 +22,25 @@ const gamesQuery = useQuery({ queryKey: ['games'], queryFn: api.games })
 const uploadOpen = ref(false)
 const createMap = ref<MapRecord | null>(null)
 const deleteMap = ref<MapRecord | null>(null)
+const hoveredTitleId = ref<number | null>(null)
+const hoveredDescId = ref<number | null>(null)
 const busy = ref(false)
 const queryError = computed(() => mapsQuery.error.value ?? gamesQuery.error.value)
 
 function usageCount(mapId: number) { return gamesQuery.data.value?.filter((game) => game.map_id === mapId).length ?? 0 }
+function previewDescription(description: string | null | undefined) {
+  return description ? description.replace(/\s*\n+\s*/g, ' ') : '暂无简介'
+}
+function checkTitleOverflow(event: MouseEvent, map: MapRecord) {
+  const titleEl = (event.currentTarget as HTMLElement).querySelector('h2') as HTMLElement | null
+  hoveredTitleId.value = titleEl && titleEl.scrollWidth > titleEl.clientWidth ? map.map_id : null
+}
+function checkDescOverflow(event: MouseEvent, map: MapRecord) {
+  if (!map.description) { hoveredDescId.value = null; return }
+  const textEl = (event.currentTarget as HTMLElement).querySelector('.map-desc') as HTMLElement | null
+  const isOverflowing = Boolean(textEl && textEl.scrollWidth > textEl.clientWidth)
+  hoveredDescId.value = isOverflowing || map.description.includes('\n') ? map.map_id : null
+}
 async function removeMap() {
   if (!deleteMap.value || busy.value) return
   busy.value = true
@@ -41,12 +57,22 @@ async function retryQueries() { await Promise.all([mapsQuery.refetch(), gamesQue
     <QueryError v-if="queryError" :error="queryError" @retry="retryQueries" />
     <section class="map-grid" v-else-if="mapsQuery.data.value?.length">
       <article v-for="map in mapsQuery.data.value" :key="map.map_id" class="map-card">
-        <RouterLink :to="`/maps/${map.map_id}`" class="map-title">
-          <div class="map-title-text"><h2>{{ map.name }}</h2><small>Map #{{ map.map_id }} · MC {{ map.mc_version }}</small></div>
+        <RouterLink :to="`/maps/${map.map_id}`" class="map-title" @mouseenter="checkTitleOverflow($event, map)" @mouseleave="hoveredTitleId = null">
+          <div class="map-title-text">
+            <div class="map-title-heading">
+              <h2>{{ map.name }}</h2>
+              <span v-if="hoveredTitleId === map.map_id" class="map-title-full" aria-hidden="true">{{ map.name }}</span>
+            </div>
+            <small>Map #{{ map.map_id }} · MC {{ map.mc_version }}</small>
+          </div>
           <MapIconBanner :map-id="map.map_id" :map-name="map.name" :has-icon="map.has_icon" variant="title" />
         </RouterLink>
         <div class="map-card-body">
-          <dl class="map-meta"><div><dt>来源</dt><dd>{{ map.source_type === 'generated' ? '自然生成' : '上传' }}</dd></div><div><dt>Paper</dt><dd>{{ map.paper_build }}</dd></div><div><dt>Java</dt><dd>{{ map.java_major }}</dd></div><div><dt>游戏</dt><dd>{{ usageCount(map.map_id) }}</dd></div></dl>
+          <dl class="map-meta"><div><dt>来源</dt><dd>{{ map.source_type === 'generated' ? '自然生成' : '上传' }}</dd></div><div><dt>核心</dt><dd>{{ mcVersionAtLeast(map.mc_version, [1, 14, 0]) ? 'Paper / Fabric' : '仅 Paper' }}</dd></div><div><dt>游戏</dt><dd>{{ usageCount(map.map_id) }}</dd></div></dl>
+          <div class="map-desc-wrap" @mouseenter="checkDescOverflow($event, map)" @mouseleave="hoveredDescId = null">
+            <p class="map-desc" :class="{ empty: !map.description }">{{ previewDescription(map.description) }}</p>
+            <div v-if="map.description && hoveredDescId === map.map_id" class="map-desc-popover" role="tooltip">{{ map.description }}</div>
+          </div>
           <div class="card-actions"><button class="button primary small" :disabled="map.state!=='ready'" @click="createMap=map">创建游戏</button><button class="button ghost small" :disabled="map.state!=='ready'||usageCount(map.map_id)>0" :title="usageCount(map.map_id)?'仍有游戏引用此模板':''" @click="deleteMap=map">删除模板</button></div>
         </div>
       </article>

@@ -48,6 +48,8 @@ onBeforeUnmount(revoke)
 </script>
 
 <template>
-  <img v-if="variant === 'title' && src && !broken" class="map-title-icon" :src="src" :alt="`${mapName} 图标`" @error="broken = true" />
+  <span v-if="variant === 'title' && src && !broken" class="map-title-icon-clip" aria-hidden="true">
+    <img class="map-title-icon" :src="src" :alt="`${mapName} 图标`" @error="broken = true" />
+  </span>
   <img v-else-if="variant === 'thumb' && src && !broken" class="detail-map-icon" :src="src" :alt="`${mapName} 图标`" @error="broken = true" />
 </template>

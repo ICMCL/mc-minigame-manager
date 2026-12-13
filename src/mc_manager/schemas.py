@@ -138,6 +138,7 @@ class MapView(ApiModel):
     created_at: datetime
     resource_pack: ResourcePackView | None
     server_settings: ServerSettings
+    description: str | None = None
     has_icon: bool = False
 
 
@@ -145,9 +146,15 @@ class UpdateMapRequest(ApiModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
     server_settings: ServerSettings | None = None
     resource_pack_required: bool | None = None
     resource_pack_prompt: str | None = Field(default=None, max_length=256)
+
+    @field_validator("description", mode="after")
+    @classmethod
+    def empty_description_is_none(cls, value: str | None) -> str | None:
+        return value or None
 
     @model_validator(mode="after")
     def reject_null_settings(self) -> Self:
@@ -267,11 +274,17 @@ class GenerateMapRequest(ApiModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
     mc_version: str = Field(min_length=1, max_length=32)
     paper_build: str | None = Field(default=None, min_length=1, max_length=64)
     paper_url: str | None = Field(default=None, max_length=2048)
     paper_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     server_settings: ServerSettings = Field(default_factory=ServerSettings)
+
+    @field_validator("description", mode="after")
+    @classmethod
+    def empty_description_is_none(cls, value: str | None) -> str | None:
+        return value or None
 
 
 class StartRequest(ApiModel):
