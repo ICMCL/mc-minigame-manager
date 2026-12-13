@@ -6,9 +6,11 @@ from typing import Final, cast
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from mc_manager.enums import ServerCore
 from mc_manager.errors import ValidationError
 from mc_manager.schemas import ServerSettings
 from mc_manager.services.server_properties import update_server_properties
+from mc_manager.services.storage import atomic_write_text
 
 PROPERTY_NAMES: Final[dict[str, str]] = {
     "allow_flight": "allow-flight",
@@ -93,3 +95,35 @@ def _bukkit_mapping(value: object) -> MutableMapping[str, object]:
     if not isinstance(value, MutableMapping):
         raise ValidationError("invalid_bukkit_config", "bukkit.yml 配置必须为键值映射")
     return cast(MutableMapping[str, object], value)
+
+
+def configure_voicechat(
+    game_path: Path,
+    core: ServerCore,
+    *,
+    local_port: int,
+    public_address: str | None,
+    broadcast_range: float = 128.0,
+) -> Path:
+    """Write or update Simple Voice Chat properties for same-port UDP reuse."""
+    root = "config" if core == ServerCore.FABRIC else "plugins"
+    target = game_path / root / "voicechat" / "voicechat-server.properties"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+    temp = target.with_name(f".{target.name}.tmp")
+    temp.write_text(existing, encoding="utf-8")
+    try:
+        update_server_properties(
+            temp,
+            {
+                "port": "-1",
+                "bind_address": "",
+                "voice_host": public_address or str(local_port),
+                "broadcast_range": f"{broadcast_range:.1f}",
+                "allow_recording": "true",
+            },
+        )
+        atomic_write_text(target, temp.read_text(encoding="utf-8"), mode=0o640)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target

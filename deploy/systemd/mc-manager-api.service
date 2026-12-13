@@ -28,7 +28,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 LockPersonality=true
 RestrictSUIDSGID=true
-ReadWritePaths=/var/lib/mc-manager /srv/mc-manager/maps /srv/mc-manager/repository /srv/mc-manager/uploads /srv/mc-manager/.staging/api
+ReadWritePaths=/var/lib/mc-manager /srv/mc-manager/maps /srv/mc-manager/repository /srv/mc-manager/addons /srv/mc-manager/uploads /srv/mc-manager/.staging/api
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]

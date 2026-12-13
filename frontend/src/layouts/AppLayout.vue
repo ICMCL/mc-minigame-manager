@@ -18,6 +18,7 @@ const nav = [
   { to: '/', label: '概览', icon: '◫' },
   { to: '/games', label: '游戏', icon: '◆' },
   { to: '/maps', label: '地图', icon: '▦' },
+  { to: '/runtime', label: '核心与扩展', icon: '❖' },
   { to: '/tasks', label: '任务', icon: '↻' },
   { to: '/help', label: '教程', icon: '?' },
 ]

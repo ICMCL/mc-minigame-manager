@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from mc_manager.config import Settings
+from mc_manager.enums import ServerCore
 from mc_manager.runtime import build_runtime
 from mc_manager.runtime.base import RuntimeSpec
 from mc_manager.runtime.podman_backend import PodmanError, PodmanRuntime
@@ -64,6 +65,41 @@ def test_podman_start_uses_rootless_safe_flags(tmp_path: Path) -> None:
     assert str(jar) + ":/opt/paper/paper.jar:ro" in run
     assert "/tmp:rw,exec,nosuid,nodev,size=256m" in run
     assert "-Duser.timezone=Asia/Shanghai" in run
+    assert "-Xmx1638m" in run
+
+
+def test_podman_start_fabric_with_voice_udp_and_recordings_mount(tmp_path: Path) -> None:
+    active = tmp_path / "active"
+    active.mkdir()
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    jar = tmp_path / "fabric-server-launch.jar"
+    jar.write_bytes(b"jar")
+    runtime = RecordingPodman()
+    spec = RuntimeSpec(
+        run_id="run-fabric",
+        container_name="mc-run-fabric",
+        game_path=active,
+        port=30001,
+        image="eclipse-temurin:21-jdk",
+        java_memory="4g",
+        server_jar=jar,
+        server_core=ServerCore.FABRIC,
+        jvm_heap="3276m",
+        enable_voice_udp=True,
+        recordings_path=recordings,
+    )
+    assert runtime.start(spec) == "container-id"
+    run = next(command for command in runtime.commands if command[0] == "run")
+    assert [
+        run[index + 1] for index, argument in enumerate(run) if argument == "--publish"
+    ] == ["[::]:30001:25565/tcp", "[::]:30001:25565/udp"]
+    assert f"{jar}:/opt/server/fabric-server-launch.jar:ro" in run
+    assert f"{recordings}:/recordings:rw" in run
+    assert "-Xmx3276m" in run
+    assert "-Duser.home=/tmp" in run
+    assert run[-1] == "nogui"
+    assert "--port" not in run
 
 
 def test_wait_ready_accepts_paper_done_log(monkeypatch) -> None:

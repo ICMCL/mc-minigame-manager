@@ -42,6 +42,14 @@ export function useTaskTracker() {
         if (TERMINAL_STATUSES.has(task.status)) {
           completed.push(task)
           if (task.status === 'succeeded') {
+            if (task.type === 'create_game' && typeof task.result?.start_task_id === 'string' && task.game_id !== null) {
+              tasks.track({
+                task_id: task.result.start_task_id,
+                game_id: task.game_id,
+                status: 'pending',
+                port: typeof task.result.port === 'number' ? task.result.port : undefined,
+              })
+            }
             toasts.push(`${taskTypeLabels[task.type]}完成`, '', 'success')
           } else if (task.status === 'failed') {
             toasts.push(`${taskTypeLabels[task.type]}失败`, task.error_message ?? '', 'danger')
@@ -53,14 +61,21 @@ export function useTaskTracker() {
         const gameIds = new Set(
           completed.flatMap((task) => task.game_id === null ? [] : [task.game_id]),
         )
-        const refreshes = [queryClient.invalidateQueries({ queryKey: ['games'] })]
+        const refreshes: Array<Promise<unknown>> = []
+        if (completed.some((task) => task.type !== 'prepare_runtime')) {
+          refreshes.push(queryClient.invalidateQueries({ queryKey: ['games'] }))
+        }
         if (completed.some((task) => ['create_game', 'delete_game'].includes(task.type))) {
           refreshes.push(queryClient.invalidateQueries({ queryKey: ['maps'] }))
+        }
+        if (completed.some((task) => task.type === 'prepare_runtime')) {
+          refreshes.push(queryClient.invalidateQueries({ queryKey: ['runtime'] }))
         }
         for (const gameId of gameIds) {
           refreshes.push(queryClient.invalidateQueries({ queryKey: ['game', gameId] }))
           if (completed.some((task) => task.game_id === gameId && ['stop', 'load_backup'].includes(task.type))) {
             refreshes.push(queryClient.invalidateQueries({ queryKey: ['backups', gameId] }))
+            refreshes.push(queryClient.invalidateQueries({ queryKey: ['recordings', gameId] }))
           }
         }
         await Promise.all(refreshes)

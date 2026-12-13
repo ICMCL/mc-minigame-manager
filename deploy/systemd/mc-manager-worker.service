@@ -32,7 +32,7 @@ ProtectControlGroups=true
 LockPersonality=true
 # Rootless Podman must preserve SUID/SGID bits when extracting image layers.
 RestrictSUIDSGID=false
-ReadWritePaths=/var/lib/mc-manager /srv/mc-manager/maps /srv/mc-manager/repository /srv/mc-manager/games /srv/mc-manager/active /srv/mc-manager/backups /srv/mc-manager/artifacts /srv/mc-manager/.staging/worker
+ReadWritePaths=/var/lib/mc-manager /srv/mc-manager/maps /srv/mc-manager/repository /srv/mc-manager/games /srv/mc-manager/active /srv/mc-manager/backups /srv/mc-manager/artifacts /srv/mc-manager/recordings /srv/mc-manager/.staging/worker
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]

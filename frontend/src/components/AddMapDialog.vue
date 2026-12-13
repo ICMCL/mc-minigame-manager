@@ -2,16 +2,18 @@
 import { computed, ref, watch } from 'vue'
 
 import { api, ApiError } from '../api/client'
-import type { PaperVersion, ServerSettings } from '../api/types'
+import type { CoreVersion, ServerSettings } from '../api/types'
 import { useMapUploadDialog } from '../composables/useMapUploadDialog'
 import { formatBytes } from '../utils/format'
-import MapRequirements from './MapRequirements.vue'
+import { mcVersionAtLeast } from '../utils/mcVersion'
 import ServerSettingsFields from './ServerSettingsFields.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: []; added: [mapId: number] }>()
+
 const mode = ref<'upload' | 'generated'>('upload')
 const mapName = ref('')
+const guideOpen = ref(false)
 const {
   dragTarget, mapFile, resourcePack, resourcePackRequired, resourcePackPrompt,
   paperBuild, paperUrl, paperSha256, artifactAdvanced, progress, phase, busy,
@@ -30,18 +32,70 @@ const {
   onClose: () => emit('close'),
   onUploaded: (result) => emit('added', result.map_id),
 })
+
 const generatedName = ref('')
 const mcVersion = ref('')
-const versions = ref<PaperVersion[]>([])
+const versions = ref<CoreVersion[]>([])
 const versionsUnavailable = ref(false)
+let versionLoadSeq = 0
 const settingsOpen = ref(false)
 const uploadSettings = ref<ServerSettings>(emptySettings())
 const generatedSettings = ref<ServerSettings>(emptySettings())
+
+const worldTypePresets = [
+  { value: '', label: '标准世界 (默认)' },
+  { value: 'minecraft:flat', label: '超平坦 (Flat)' },
+  { value: 'minecraft:large_biomes', label: '巨型生物群系' },
+  { value: 'minecraft:amplified', label: '放大化世界' },
+]
+
 const visibleError = computed(() => (mode.value === 'upload' ? error.value : actionError.value))
 const visibleErrorTitle = computed(() => (mode.value === 'upload' ? errorTitle.value : actionErrorTitle.value))
 
 function emptySettings(): ServerSettings {
   return { custom: {} }
+}
+
+function countCustomSettings(settings: ServerSettings, excludeWorldGen = false): number {
+  let count = Object.keys(settings.custom ?? {}).length
+  for (const [key, value] of Object.entries(settings)) {
+    if (key === 'custom' || value == null || value === '') continue
+    if (excludeWorldGen && ['level_seed', 'level_type', 'generate_structures'].includes(key)) continue
+    count += 1
+  }
+  return count
+}
+
+const activeOverrideCount = computed(() =>
+  mode.value === 'upload'
+    ? countCustomSettings(uploadSettings.value)
+    : countCustomSettings(generatedSettings.value, true),
+)
+
+function generateRandomSeed() {
+  let hi: number
+  let lo: number
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint32Array(2)
+    globalThis.crypto.getRandomValues(bytes)
+    hi = bytes[0]!
+    lo = bytes[1]!
+  } else {
+    hi = Math.floor(Math.random() * 1e9)
+    lo = Math.floor(Math.random() * 1e6)
+  }
+  const seed = String(hi * 1_000_000 + (lo % 1_000_000))
+  generatedSettings.value = { ...generatedSettings.value, level_seed: seed }
+}
+
+function setGeneratedField<K extends 'level_seed' | 'level_type' | 'generate_structures'>(
+  key: K,
+  value: ServerSettings[K] | '',
+) {
+  generatedSettings.value = {
+    ...generatedSettings.value,
+    [key]: value === '' ? null : value,
+  }
 }
 
 function switchMode(next: 'upload' | 'generated') {
@@ -51,8 +105,10 @@ function switchMode(next: 'upload' | 'generated') {
 }
 
 watch(() => props.open, async (open) => {
+  const seq = ++versionLoadSeq
   if (!open) return
   mode.value = 'upload'
+  guideOpen.value = false
   reset()
   mapName.value = ''
   generatedName.value = ''
@@ -62,11 +118,26 @@ watch(() => props.open, async (open) => {
   generatedSettings.value = emptySettings()
   versionsUnavailable.value = false
   try {
-    versions.value = await api.paperVersions()
-    mcVersion.value = versions.value[0]?.version ?? ''
+    const loaded = await api.coreVersions()
+    if (seq !== versionLoadSeq || !props.open) return
+    versions.value = loaded
+    if (!mcVersion.value.trim()) mcVersion.value = loaded[0]?.version ?? ''
   } catch {
-    versions.value = []
-    versionsUnavailable.value = true
+    try {
+      const paper = await api.paperVersions()
+      if (seq !== versionLoadSeq || !props.open) return
+      versions.value = paper.map((item) => ({
+        version: item.version,
+        java_major: item.java_major,
+        paper_supported: true,
+        fabric_supported: mcVersionAtLeast(item.version, [1, 14, 0]),
+      }))
+      if (!mcVersion.value.trim()) mcVersion.value = versions.value[0]?.version ?? ''
+    } catch {
+      if (seq !== versionLoadSeq || !props.open) return
+      versions.value = []
+      versionsUnavailable.value = true
+    }
   }
 })
 
@@ -111,71 +182,288 @@ async function submit() {
 <template>
   <Teleport to="body">
     <div v-if="open" class="dialog-backdrop upload-backdrop" @click.self="cancel" @dragover="dragOver($event)" @drop="dropZip($event)">
-      <section class="dialog-card upload-dialog" role="dialog" aria-modal="true" aria-labelledby="add-map-title">
-        <div class="eyebrow">Map template</div>
-        <h2 id="add-map-title">添加地图</h2>
-        <div class="mode-tabs" role="tablist" aria-label="地图来源">
-          <button type="button" role="tab" :aria-selected="mode === 'upload'" :class="{ active: mode === 'upload' }" :disabled="busy" @click="switchMode('upload')">上传地图</button>
-          <button type="button" role="tab" :aria-selected="mode === 'generated'" :class="{ active: mode === 'generated' }" :disabled="busy" @click="switchMode('generated')">自然生成</button>
-        </div>
+      <section class="dialog-card map-dialog" role="dialog" aria-modal="true" aria-labelledby="add-map-title">
+        <header class="modal-head">
+          <div class="modal-title-row">
+            <div>
+              <div class="eyebrow">Map template</div>
+              <h2 id="add-map-title">添加地图模板</h2>
+            </div>
+            <div class="modal-head-actions">
+              <button
+                v-if="mode === 'upload'"
+                type="button"
+                class="pill-link"
+                :class="{ active: guideOpen }"
+                @click="guideOpen = !guideOpen"
+              >
+                ⓘ 格式说明
+              </button>
+              <button type="button" class="close-btn" aria-label="关闭弹窗" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">×</button>
+            </div>
+          </div>
+          <div class="segmented mode-segmented" role="tablist" aria-label="地图来源">
+            <button type="button" role="tab" :aria-selected="mode === 'upload'" :class="{ active: mode === 'upload' }" :disabled="busy" @click="switchMode('upload')">上传世界存档</button>
+            <button type="button" role="tab" :aria-selected="mode === 'generated'" :class="{ active: mode === 'generated' }" :disabled="busy" @click="switchMode('generated')">自然生成模板</button>
+          </div>
+        </header>
 
-        <div v-if="mode === 'upload'" role="tabpanel" class="mode-panel">
-          <MapRequirements compact />
-          <div class="upload-grid">
-            <label class="drop-zone" :class="{ 'drag-active': dragTarget === 'map', 'drop-invalid': Boolean(mapPrecheckError) }"
-              @dragover.stop="dragOver($event, 'map')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'map')">
+        <div class="modal-body">
+          <div v-if="mode === 'upload'" role="tabpanel" class="mode-panel upload-grid">
+            <div v-if="guideOpen" class="compact-guide">
+              <span>• 仅支持 Java 版世界 ZIP（含 <code>level.dat</code>），总大小上限 2 GiB</span>
+              <span>• 自动从 <code>level.dat</code> 识别 MC 版本与所需 Java；支持同时开 Paper 或 Fabric 局</span>
+              <span>• 可附带单个客户端资源包 ZIP（≤ 250 MiB），自动托管下发</span>
+            </div>
+
+            <label
+              class="drop-zone map-drop"
+              :class="{
+                'has-file': Boolean(mapFile),
+                'drag-active': dragTarget === 'map',
+                'drop-invalid': Boolean(mapPrecheckError),
+              }"
+              @dragover.stop="dragOver($event, 'map')"
+              @dragleave="dragLeave"
+              @drop.stop="dropZip($event, 'map')"
+            >
               <input type="file" accept=".zip,application/zip" aria-label="选择地图 ZIP" :disabled="busy" @change="pickZip($event, 'map')" />
-              <span class="drop-icon" aria-hidden="true">⇧</span>
-              <strong>{{ mapFile?.name ?? '拖入地图 ZIP，或点击选择' }}</strong>
-              <small>{{ mapFile ? formatBytes(mapFile.size) : '必须包含 level.dat，最大 2 GiB' }}</small>
+              <template v-if="!mapFile">
+                <span class="drop-icon" aria-hidden="true">⇧</span>
+                <strong>拖入 Java 版地图 ZIP，或点击选择</strong>
+                <small>自动识别 level.dat 版本 · 最大 2 GiB</small>
+              </template>
+              <template v-else>
+                <div class="file-picked-row">
+                  <div class="file-badge">▣</div>
+                  <div class="file-picked-meta">
+                    <strong>{{ mapFile.name }}</strong>
+                    <small>{{ formatBytes(mapFile.size) }} · 点击或重新拖入可更换</small>
+                  </div>
+                  <div class="selection-summary inline-chip" :class="{ 'summary-invalid': Boolean(mapPrecheckError) }">
+                    <strong>{{ mapPrecheckError ? '预检未通过' : detectedMap?.mcVersion ? `Minecraft ${detectedMap.mcVersion} · Java ${detectedMap.javaMajor}` : '版本自动识别' }}</strong>
+                  </div>
+                </div>
+              </template>
             </label>
-            <div class="form-stack">
-              <label class="field"><span>地图名称</span><input v-model="mapName" maxlength="255" required :disabled="busy" /></label>
-              <div class="selection-summary" :class="{ 'summary-invalid': Boolean(mapPrecheckError) }">
-                <strong>{{ mapPrecheckError ? '地图预检未通过' : detectedMap?.mcVersion ? `Minecraft ${detectedMap.mcVersion} · Java ${detectedMap.javaMajor}` : 'Minecraft 版本自动识别' }}</strong>
-                <span>{{ mapPrecheckError ? '请查看下方诊断原因并更换有效的地图 ZIP' : detectedMap?.mcVersion ? '已通过 ZIP 头与 level.dat 预检' : '前端预检 ZIP 结构与 level.dat，后端二次校验' }}</span>
+
+            <label class="field compact-field">
+              <span>地图名称</span>
+              <input v-model="mapName" maxlength="255" required placeholder="例如：起床战争 · 空中堡垒" :disabled="busy" />
+            </label>
+
+            <section
+              class="resource-pack-picker compact-pack"
+              :class="{ 'drag-active': dragTarget === 'resourcePack', 'drop-invalid': Boolean(packPrecheckError), expanded: Boolean(resourcePack) }"
+              @dragover.stop="dragOver($event, 'resourcePack')"
+              @dragleave="dragLeave"
+              @drop.stop="dropZip($event, 'resourcePack')"
+            >
+              <div class="pack-bar">
+                <div class="pack-bar-label">
+                  <span class="pack-glyph">▣</span>
+                  <div>
+                    <strong>玩家资源包 <small>可选 · 上限 250 MiB</small></strong>
+                    <span v-if="!resourcePack" class="pack-hint">拖入资源包 ZIP 或点击右侧选择（优先于存档内 resources.zip）</span>
+                  </div>
+                </div>
+                <label class="button ghost small resource-pack-file">
+                  <input type="file" accept=".zip,application/zip" :disabled="busy" @change="pickZip($event, 'resourcePack')" />
+                  {{ resourcePack ? '更换' : '选择文件' }}
+                </label>
+              </div>
+              <div v-if="resourcePack" class="resource-pack-options">
+                <div class="selected-pack">
+                  <div>
+                    <strong>{{ resourcePack.name }}</strong>
+                    <small>{{ formatBytes(resourcePack.size) }}{{ detectedPack?.packFormat ? ` · pack_format ${detectedPack.packFormat}` : '' }}</small>
+                  </div>
+                  <button type="button" class="remove-pack-btn" aria-label="移除资源包" :disabled="busy" @click="clearResourcePack">×</button>
+                </div>
+                <div class="pack-controls">
+                  <label class="check-inline">
+                    <input v-model="resourcePackRequired" type="checkbox" />
+                    <span>强制玩家接受资源包</span>
+                  </label>
+                  <input v-model="resourcePackPrompt" class="pack-prompt-input" maxlength="256" placeholder="可选：玩家进服时的下载提示语" />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div v-else role="tabpanel" class="mode-panel generated-fields">
+            <div class="two-col">
+              <label class="field compact-field">
+                <span>模板名称</span>
+                <input v-model="generatedName" maxlength="255" placeholder="例如：随机速通世界" />
+              </label>
+              <label class="field compact-field">
+                <span>Minecraft 版本</span>
+                <select v-if="versions.length" v-model="mcVersion">
+                  <option v-for="item in versions" :key="item.version" :value="item.version">
+                    MC {{ item.version }} · Java {{ item.java_major }}{{ item.fabric_supported ? ' (Paper / Fabric)' : ' (Paper)' }}
+                  </option>
+                </select>
+                <input v-else v-model="mcVersion" placeholder="例如 1.21.11" />
+              </label>
+            </div>
+            <p v-if="versionsUnavailable" class="field-note">版本目录暂时不可用，请手工填写版本号。</p>
+
+            <div class="world-gen-card">
+              <div class="card-kicker">世界生成参数 · 创建游戏首次启动时生成</div>
+              <div class="seed-row">
+                <label class="field compact-field seed-input">
+                  <span>世界种子 <small>留空则每局随机</small></span>
+                  <input :value="generatedSettings.level_seed ?? ''" maxlength="128" placeholder="留空随机生成" @input="setGeneratedField('level_seed', ($event.target as HTMLInputElement).value)" />
+                </label>
+                <button type="button" class="button ghost small seed-btn" @click="generateRandomSeed">🎲 随机种子</button>
+              </div>
+              <div class="two-col">
+                <label class="field compact-field">
+                  <span>世界类型</span>
+                  <select :value="generatedSettings.level_type ?? ''" @change="setGeneratedField('level_type', ($event.target as HTMLSelectElement).value)">
+                    <option v-for="preset in worldTypePresets" :key="preset.value" :value="preset.value">{{ preset.label }}</option>
+                  </select>
+                </label>
+                <div class="struct-toggle">
+                  <span>生成建筑结构</span>
+                  <div class="tri-pills-inline" role="group" aria-label="生成建筑结构">
+                    <button type="button" :class="{ active: generatedSettings.generate_structures == null }" @click="setGeneratedField('generate_structures', null)">默认</button>
+                    <button type="button" :class="{ active: generatedSettings.generate_structures === true }" @click="setGeneratedField('generate_structures', true)">生成</button>
+                    <button type="button" :class="{ active: generatedSettings.generate_structures === false }" @click="setGeneratedField('generate_structures', false)">关闭</button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-          <section class="resource-pack-picker" :class="{ 'drag-active': dragTarget === 'resourcePack', 'drop-invalid': Boolean(packPrecheckError) }"
-            @dragover.stop="dragOver($event, 'resourcePack')" @dragleave="dragLeave" @drop.stop="dropZip($event, 'resourcePack')">
-            <div class="resource-pack-heading"><div><strong>玩家资源包 <small>可选，仅一个 ZIP</small></strong><p>可将资源包 ZIP 拖入此处。单独上传的资源包优先于地图根目录的 resources.zip。</p></div><label class="button ghost small resource-pack-file"><input type="file" accept=".zip,application/zip" :disabled="busy" @change="pickZip($event, 'resourcePack')" />{{ resourcePack ? '更换文件' : '选择资源包' }}</label></div>
-            <div v-if="resourcePack" class="resource-pack-options"><div class="selected-pack"><span>▣</span><div><strong>{{ resourcePack.name }}</strong><small>{{ formatBytes(resourcePack.size) }}{{ detectedPack?.packFormat ? ` · pack_format ${detectedPack.packFormat}` : '' }} · 上限 250 MiB</small></div><button type="button" aria-label="移除资源包" :disabled="busy" @click="clearResourcePack">×</button></div><label class="check-field"><input v-model="resourcePackRequired" type="checkbox" /><span><strong>要求玩家接受资源包</strong><small>拒绝后无法进入游戏。</small></span></label><label class="field"><span>下载提示 <small>可选，最多 256 字</small></span><input v-model="resourcePackPrompt" maxlength="256" /></label></div>
+
+          <section class="accordion-card">
+            <button type="button" class="accordion-head" @click="settingsOpen = !settingsOpen">
+              <span><strong>默认游戏规则</strong><small>作为创建游戏时的初始 server.properties</small></span>
+              <span class="accordion-badge" :class="{ filled: activeOverrideCount > 0 }">
+                {{ activeOverrideCount > 0 ? `已自定义 ${activeOverrideCount} 项` : '默认' }} {{ settingsOpen ? '▴' : '▾' }}
+              </span>
+            </button>
+            <div v-if="settingsOpen" class="accordion-body">
+              <ServerSettingsFields v-if="mode === 'upload'" v-model="uploadSettings" />
+              <ServerSettingsFields v-else v-model="generatedSettings" />
+            </div>
           </section>
+
+          <div class="ops-row">
+            <button type="button" class="subtle-toggle" @click="artifactAdvanced = !artifactAdvanced">
+              {{ artifactAdvanced ? '▾ 收起' : '▸' }} 自定义 Paper 构建源（高级运维）
+            </button>
+            <div v-if="artifactAdvanced" class="ops-panel">
+              <label class="field compact-field"><span>固定 Paper build <small>留空自动选择</small></span><input v-model="paperBuild" placeholder="例如 497" /></label>
+              <label class="field compact-field"><span>Paper HTTPS URL</span><input v-model="paperUrl" placeholder="https://…/paper.jar" /></label>
+              <label class="field compact-field"><span>SHA-256</span><input v-model="paperSha256" maxlength="64" placeholder="64 位校验值" /></label>
+            </div>
+          </div>
+
+          <div v-if="busy" class="upload-progress">
+            <div>
+              <span>{{ phase === 'uploading' ? '正在分片上传' : phase === 'validating' ? '服务器正在解压并校验' : '正在创建模板' }}</span>
+              <strong>{{ phase === 'uploading' ? `${Math.round(progress * 100)}%` : '请稍候' }}</strong>
+            </div>
+            <div class="progress-track" :class="{ indeterminate: phase !== 'uploading' }">
+              <span :style="{ width: `${progress * 100}%` }" />
+            </div>
+          </div>
+
+          <div v-if="visibleError" :ref="bindErrorBanner" role="alert" class="inline-error">
+            <strong v-if="visibleErrorTitle" class="inline-error-title">{{ visibleErrorTitle }}</strong>
+            <span>{{ visibleError }}</span>
+          </div>
         </div>
 
-        <div v-else role="tabpanel" class="mode-panel generated-fields">
-          <label class="field"><span>模板名称</span><input v-model="generatedName" maxlength="255" placeholder="例如：随机速通世界" /></label>
-          <label class="field"><span>Minecraft 版本</span><select v-if="versions.length" v-model="mcVersion"><option v-for="item in versions" :key="item.version" :value="item.version">Minecraft {{ item.version }} · Java {{ item.java_major }}</option></select><input v-else v-model="mcVersion" placeholder="例如 1.21.11" /></label>
-          <p v-if="versionsUnavailable" class="field-note">版本目录暂时不可用，请手工填写版本号。</p>
-          <div class="selection-summary"><strong>首次启动生成世界</strong><span>每个游戏副本独立生成；种子留空时每局随机。</span></div>
-        </div>
-
-        <button type="button" class="advanced-toggle" @click="settingsOpen = !settingsOpen">{{ settingsOpen ? '−' : '＋' }} 服务端设置</button>
-        <div v-if="settingsOpen" class="advanced-panel settings-panel"><ServerSettingsFields v-if="mode === 'upload'" v-model="uploadSettings" /><ServerSettingsFields v-else v-model="generatedSettings" world-generation /></div>
-        <button type="button" class="advanced-toggle" @click="artifactAdvanced = !artifactAdvanced">{{ artifactAdvanced ? '−' : '＋' }} 高级 Paper 制品设置</button>
-        <div v-if="artifactAdvanced" class="advanced-panel"><label class="field"><span>固定 Paper build <small>留空自动选择稳定版</small></span><input v-model="paperBuild" placeholder="例如 497" /></label><label class="field"><span>Paper HTTPS URL</span><input v-model="paperUrl" placeholder="https://…/paper.jar" /></label><label class="field"><span>SHA-256</span><input v-model="paperSha256" maxlength="64" placeholder="64 位校验值" /></label></div>
-
-        <div v-if="busy" class="upload-progress"><div><span>{{ phase === 'uploading' ? '正在上传' : phase === 'validating' ? '服务器正在解压并校验' : '正在创建模板' }}</span><strong>{{ phase === 'uploading' ? `${Math.round(progress * 100)}%` : '请稍候' }}</strong></div><div class="progress-track" :class="{ indeterminate: phase !== 'uploading' }"><span :style="{ width: `${progress * 100}%` }" /></div></div>
-        <div v-if="visibleError" :ref="bindErrorBanner" role="alert" class="inline-error">
-          <strong v-if="visibleErrorTitle" class="inline-error-title">{{ visibleErrorTitle }}</strong>
-          <span>{{ visibleError }}</span>
-        </div>
-        <div class="dialog-actions"><button class="button ghost" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button><button class="button primary" :disabled="busy || (mode === 'upload' ? !mapFile || !mapName.trim() || hasPrecheckError : !generatedName.trim() || !mcVersion.trim())" @click="submit">{{ busy ? '处理中…' : mode === 'upload' ? '上传并导入' : '创建模板' }}</button></div>
+        <footer class="modal-foot dialog-actions">
+          <button class="button ghost" :disabled="phase === 'validating' || phase === 'creating'" @click="cancel">{{ phase === 'uploading' ? '取消上传' : '取消' }}</button>
+          <button
+            class="button primary"
+            :disabled="busy || (mode === 'upload' ? !mapFile || !mapName.trim() || hasPrecheckError : !generatedName.trim() || !mcVersion.trim())"
+            @click="submit"
+          >
+            {{ busy ? '处理中…' : mode === 'upload' ? '上传并导入' : '创建模板' }}
+          </button>
+        </footer>
       </section>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.mode-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); margin: 6px 0 18px; }
-.mode-tabs button { min-height: 42px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-weight: 700; cursor: pointer; }
-.mode-tabs button.active { border-color: var(--accent); color: var(--text); }
-.mode-tabs button:disabled { cursor: not-allowed; opacity: .6; }
-.mode-panel, .generated-fields { display: grid; gap: 16px; }
-.generated-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.generated-fields .selection-summary, .generated-fields .field-note { grid-column: 1 / -1; }
-.settings-panel { max-height: 46vh; overflow: auto; }
-.field-note { margin: -8px 0 0; color: var(--muted); font-size: .85rem; }
-@media (max-width: 640px) { .generated-fields { grid-template-columns: 1fr; } }
+.map-dialog { width: min(660px, 100%); max-height: calc(100vh - 36px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.modal-head { padding: 22px 26px 16px; border-bottom: 1px solid var(--line); background: #fff; }
+.modal-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.modal-title-row h2 { margin: 4px 0 0; font-size: 1.25rem; }
+.modal-head-actions { display: flex; align-items: center; gap: 8px; }
+.pill-link { border: 1px solid var(--line); background: #f6f8f4; color: var(--muted); border-radius: 16px; padding: 5px 11px; font-size: .7rem; font-weight: 700; cursor: pointer; }
+.pill-link.active, .pill-link:hover { border-color: var(--green); color: var(--green); background: #edf4ec; }
+.mode-segmented { display: grid; grid-template-columns: 1fr 1fr; }
+.mode-segmented button { padding: 9px 14px; font-size: .78rem; }
+
+.modal-body { padding: 20px 26px; overflow-y: auto; display: grid; gap: 16px; }
+.mode-panel { display: grid; gap: 14px; }
+.compact-guide { display: grid; gap: 5px; padding: 11px 14px; border-radius: 9px; background: #eef4eb; border: 1px solid #d5e2d0; font-size: .72rem; color: #304735; }
+.compact-field { margin: 0; }
+
+.map-drop { min-height: 118px; padding: 18px; position: relative; transition: border-color .18s, background .18s; }
+.map-drop.has-file { min-height: 78px; align-items: stretch; justify-content: center; text-align: left; background: #fff; border-style: solid; border-color: #c5d5c1; }
+.map-drop input { display: block; position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.map-drop .drop-icon { font-size: 1.4rem; margin-bottom: 6px; }
+.file-picked-row { display: flex; align-items: center; gap: 12px; width: 100%; }
+.file-badge { width: 40px; height: 40px; border-radius: 8px; background: #e3eee0; color: var(--green); display: grid; place-items: center; font-size: 1.1rem; flex-shrink: 0; }
+.file-picked-meta { flex: 1; min-width: 0; }
+.file-picked-meta strong { display: block; font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picked-meta small { display: block; margin-top: 2px; color: var(--muted); font-size: .68rem; }
+.inline-chip { padding: 6px 10px; border-radius: 6px; flex-shrink: 0; }
+.inline-chip strong { font-size: .7rem; color: var(--green-dark); }
+
+.compact-pack { border: 1px dashed #c4d0c1; border-radius: 10px; padding: 10px 14px; background: #f8faf6; display: grid; gap: 10px; }
+.compact-pack.expanded { border-style: solid; background: #fff; }
+.pack-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pack-bar-label { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pack-glyph { color: var(--green); font-size: 1rem; }
+.pack-bar-label strong { display: block; font-size: .76rem; }
+.pack-bar-label small { font-weight: 400; color: var(--muted); margin-left: 4px; }
+.pack-hint { display: block; font-size: .67rem; color: var(--muted); margin-top: 2px; }
+.resource-pack-file { position: relative; overflow: hidden; flex-shrink: 0; }
+.resource-pack-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.resource-pack-options { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid #edf0ea; }
+.selected-pack { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 7px; background: #f3f6f0; }
+.selected-pack strong { display: block; font-size: .76rem; }
+.selected-pack small { color: var(--muted); font-size: .67rem; }
+.remove-pack-btn { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--danger); font-size: 1.1rem; cursor: pointer; }
+.pack-controls { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; }
+.check-inline { display: inline-flex; align-items: center; gap: 7px; font-size: .74rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.pack-prompt-input { height: 34px; border: 1px solid #d5ddd2; border-radius: 7px; padding: 0 10px; font-size: .74rem; }
+
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.world-gen-card { background: #f4f7f1; border: 1px solid #dce5d8; border-radius: 10px; padding: 14px; display: grid; gap: 12px; }
+.card-kicker { font: 600 .66rem "DM Mono"; letter-spacing: .06em; color: var(--green); text-transform: uppercase; }
+.seed-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
+.seed-btn { height: 43px; white-space: nowrap; }
+.struct-toggle { display: grid; gap: 7px; }
+.struct-toggle > span { font-size: .7rem; font-weight: 700; }
+.tri-pills-inline { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px; height: 43px; background: #e5eae2; border-radius: 7px; }
+.tri-pills-inline button { border: 0; background: transparent; border-radius: 5px; color: var(--muted); font-size: .72rem; font-weight: 600; cursor: pointer; }
+.tri-pills-inline button.active { background: #fff; color: var(--green-dark); font-weight: 700; box-shadow: 0 1px 4px rgba(23, 39, 29, .1); }
+
+.accordion-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; }
+.accordion-head { width: 100%; border: 0; background: #f8faf6; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; text-align: left; }
+.accordion-head strong { display: block; font-size: .78rem; color: var(--ink); }
+.accordion-head small { display: block; font-size: .67rem; color: var(--muted); margin-top: 2px; }
+.accordion-badge { font-size: .68rem; font-weight: 700; color: var(--muted); background: #eaece7; padding: 4px 9px; border-radius: 12px; white-space: nowrap; }
+.accordion-badge.filled { background: #e1efe0; color: var(--green-dark); }
+.accordion-body { padding: 14px; border-top: 1px solid var(--line); }
+
+.ops-row { display: grid; gap: 10px; }
+.subtle-toggle { border: 0; background: none; color: var(--muted); font-size: .7rem; font-weight: 600; text-align: left; cursor: pointer; padding: 2px 0; }
+.subtle-toggle:hover { color: var(--green); }
+.ops-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px; border-radius: 8px; background: #f3f6f0; }
+
+.field-note { margin: -4px 0 0; color: var(--muted); font-size: .74rem; }
+.modal-foot { margin-top: 0; padding: 14px 26px 18px; border-top: 1px solid var(--line); background: #fff; }
+@media (max-width: 640px) { .two-col, .ops-panel, .pack-controls { grid-template-columns: 1fr; } .file-picked-row { flex-wrap: wrap; } }
 </style>

@@ -7,6 +7,7 @@ from typing import Final, cast
 
 PAPER_PERMISSION_PROPERTIES: Final[dict[str, str]] = {
     "enable-command-block": "true",
+    "enable-query": "false",
     "function-permission-level": "4",
     "op-permission-level": "4",
 }

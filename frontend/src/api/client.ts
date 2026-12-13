@@ -1,18 +1,29 @@
 import type {
+  AddonRecord,
   ApiErrorBody,
   ChunkedUploadCreated,
+  CoreVersion,
+  CreateGameOptions,
+  DownloadTicket,
   Game,
   GameLogs,
   GenerateMapInput,
+  ManagedAddonCatalogItem,
   MapRecord,
   MapReplaceInput,
+  MapSourceType,
   MapUploadInput,
   MapUploadResult,
+  ModrinthSearchHit,
   PaperVersion,
+  RecordingRunGroup,
+  RuntimeOverview,
+  ServerCore,
   ServerSettings,
   Status,
   Task,
   TaskAccepted,
+  UpdateGameInput,
   UpdateMapInput,
 } from './types'
 
@@ -188,19 +199,31 @@ export const api = {
   updateMap: (mapId: number, input: UpdateMapInput) =>
     request<MapRecord>(`/api/maps/${mapId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   paperVersions: () => request<PaperVersion[]>('/api/paper/versions'),
+  coreVersions: () => request<CoreVersion[]>('/api/core/versions'),
   generateMap: (input: GenerateMapInput) =>
     command<MapUploadResult>('/api/maps/generated', input, 'generate-map'),
   deleteMap: (mapId: number) => request<void>(`/api/maps/${mapId}`, { method: 'DELETE' }),
   games: () => request<Game[]>('/api/games'),
   game: (gameId: number) => request<Game>(`/api/games/${gameId}`),
+  updateGame: (gameId: number, input: UpdateGameInput) =>
+    request<Game>(`/api/games/${gameId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   gameLogs: (gameId: number, tail = 500) =>
     request<GameLogs>(`/api/games/${gameId}/logs?tail=${tail}`, { cache: 'no-store' }),
-  createGame: (mapId: number, name?: string, settings?: ServerSettings & { connection_throttle?: number }) => {
-    const body = {
+  createGame: (
+    mapId: number,
+    name?: string,
+    settings?: ServerSettings & { connection_throttle?: number },
+    options?: CreateGameOptions,
+  ) => {
+    const body: Record<string, unknown> = {
       map_id: mapId,
       name: name || null,
       server_settings: settings ?? null,
     }
+    if (options?.serverCore) body.server_core = options.serverCore
+    if (options?.addonConfig) body.addon_config = options.addonConfig
+    if (options?.autoStart) body.auto_start = true
+    if (options?.port) body.port = options.port
     return command<TaskAccepted>('/api/games', body, 'create-game')
   },
   deleteGame: (gameId: number) =>
@@ -218,6 +241,50 @@ export const api = {
     command<TaskAccepted>('/api/load', { game_id: gameId, backup_id: backupId }, `load:${gameId}`),
   deleteBackup: (gameId: number, backupId: string) =>
     request<void>(`/api/games/${gameId}/backups/${backupId}`, { method: 'DELETE' }),
+  gameRecordings: (gameId: number) =>
+    request<RecordingRunGroup[]>(`/api/games/${gameId}/recordings`),
+  deleteRecording: (gameId: number, recordingId: number) =>
+    request<void>(`/api/games/${gameId}/recordings/${recordingId}`, { method: 'DELETE' }),
+  downloadTicket: (payload: {
+    resource_type: 'recording' | 'recording_bundle'
+    game_id: number
+    recording_id?: number
+    run_id?: string
+  }) => request<DownloadTicket>('/api/downloads/ticket', { method: 'POST', body: JSON.stringify(payload) }),
+  addonsCatalog: (core: ServerCore, mcVersion?: string, sourceType: MapSourceType = 'uploaded') => {
+    const params = new URLSearchParams({ core, source_type: sourceType })
+    if (mcVersion) params.set('mc_version', mcVersion)
+    return request<ManagedAddonCatalogItem[]>(`/api/addons/catalog?${params.toString()}`)
+  },
+  addons: (core?: ServerCore) =>
+    request<AddonRecord[]>(core ? `/api/addons?core=${core}` : '/api/addons'),
+  uploadAddon: (file: File, options?: { defaultEnabled?: boolean; requiresClientMod?: boolean; name?: string }) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (options?.defaultEnabled) form.append('default_enabled', 'true')
+    if (options?.requiresClientMod) form.append('requires_client_mod', 'true')
+    if (options?.name) form.append('name', options.name)
+    return request<AddonRecord>('/api/addons/upload', { method: 'POST', body: form })
+  },
+  updateAddon: (addonId: number, input: { name?: string; default_enabled?: boolean; requires_client_mod?: boolean }) =>
+    request<AddonRecord>(`/api/addons/${addonId}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteAddon: (addonId: number) =>
+    request<void>(`/api/addons/${addonId}`, { method: 'DELETE' }),
+  searchModrinth: (query: string, options?: { core?: ServerCore | ''; mcVersion?: string; limit?: number }) => {
+    const params = new URLSearchParams({ q: query })
+    if (options?.core) params.set('core', options.core)
+    if (options?.mcVersion) params.set('mc_version', options.mcVersion)
+    if (options?.limit) params.set('limit', String(options.limit))
+    return request<ModrinthSearchHit[]>(`/api/modrinth/search?${params.toString()}`)
+  },
+  importModrinthAddon: (projectId: string, defaultEnabled = false) =>
+    request<AddonRecord>('/api/addons/modrinth', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId, default_enabled: defaultEnabled }),
+    }),
+  runtimeOverview: () => request<RuntimeOverview>('/api/runtime'),
+  prepareRuntime: (javaMajors: number[] = []) =>
+    command<{ task_id: string; status: string }>('/api/runtime/prepare', { java_majors: javaMajors }, `prepare-runtime:${javaMajors.join(',')}`),
   task: (taskId: string) => request<Task>(`/api/tasks/${taskId}`),
   status: () => request<Status>('/api/status'),
   uploadMap: (input: MapUploadInput, onProgress: (value: number) => void) =>

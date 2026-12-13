@@ -25,6 +25,7 @@ export const taskTypeLabels: Record<TaskType, string> = {
   start: '启动游戏',
   stop: '停止游戏',
   load_backup: '恢复备份',
+  prepare_runtime: '拉取运行镜像',
 }
 
 export const stepLabels: Record<string, string> = {
@@ -32,14 +33,29 @@ export const stepLabels: Record<string, string> = {
   copying_map: '正在复制地图',
   deleting_game: '正在删除游戏',
   preparing_runtime: '正在准备运行环境',
+  syncing_addons: '正在同步扩展与配置',
   waiting_for_paper: '正在等待 Paper 启动',
+  waiting_for_fabric: '正在等待 Fabric 启动',
   stopping_paper: '正在停止服务器',
+  stopping_server: '正在停止服务器',
+  indexing_recordings: '正在归档服务端录像',
   backing_up: '正在创建停止备份',
   stopping_for_restore: '正在为恢复停止服务器',
   protecting_current_state: '正在保护当前状态',
   restoring_backup: '正在恢复备份',
+  pulling_images: '正在拉取容器镜像',
   completed: '已完成',
   failed: '执行失败',
+}
+
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms == null || ms < 0) return '—'
+  const totalSec = Math.floor(ms / 1000)
+  const hours = Math.floor(totalSec / 3600)
+  const minutes = Math.floor((totalSec % 3600) / 60)
+  const seconds = totalSec % 60
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
 export function taskStepLabel(step: string): string {

@@ -7,7 +7,8 @@ from typing import Any
 import docker
 from docker.errors import ImageNotFound, NotFound
 
-from mc_manager.runtime.base import RuntimeBackend, RuntimeSpec
+from mc_manager.runtime.base import RuntimeBackend, RuntimeSpec, build_java_command
+from mc_manager.services.addons import compute_jvm_heap_mb
 
 
 class DockerRuntime(RuntimeBackend):
@@ -28,8 +29,9 @@ class DockerRuntime(RuntimeBackend):
         return containers[0] if containers else None
 
     def start(self, spec: RuntimeSpec) -> str:
-        if spec.paper_jar is None:
-            raise ValueError("Docker runtime requires a Paper JAR")
+        server_jar = spec.resolved_server_jar
+        if server_jar is None:
+            raise ValueError("Docker runtime requires a server JAR")
         existing = self._find(spec.run_id)
         if existing is not None:
             existing.reload()
@@ -37,44 +39,42 @@ class DockerRuntime(RuntimeBackend):
                 existing.start()
             return str(existing.id)
 
-        try:
-            self.client.images.get(spec.image)
-        except ImageNotFound:
-            self.client.images.pull(spec.image)
+        if not self.image_exists(spec.image):
+            self.pull_image(spec.image)
 
         memory_bytes = self._parse_memory(spec.java_memory)
+        jar_target, java_args = build_java_command(
+            spec, default_heap_mb=compute_jvm_heap_mb(spec.java_memory)
+        )
+        ports: dict[str, tuple[str, int]] = {"25565/tcp": ("127.0.0.1", spec.port)}
+        if spec.enable_voice_udp:
+            ports["25565/udp"] = ("127.0.0.1", spec.port)
+        volumes: dict[str, dict[str, str]] = {
+            str(spec.game_path): {"bind": "/data", "mode": "rw"},
+            str(server_jar): {"bind": jar_target, "mode": "ro"},
+        }
+        if spec.recordings_path is not None:
+            volumes[str(spec.recordings_path)] = {"bind": "/recordings", "mode": "rw"}
+
         cpu_period = 100_000
         cpu_quota = int(cpu_period * self.cpus)
         run_container: Any = self.client.containers.run
         container = run_container(
             spec.image,
-            [
-                "java",
-                f"-Xms{spec.java_memory}",
-                f"-Xmx{spec.java_memory}",
-                "-XX:+UseG1GC",
-                "-jar",
-                "/opt/paper/paper.jar",
-                "--port",
-                "25565",
-                "--nogui",
-            ],
+            java_args,
             name=spec.container_name,
             detach=True,
             user=f"{os.getuid()}:{os.getgid()}",
             working_dir="/data",
-            ports={"25565/tcp": ("127.0.0.1", spec.port)},
-            volumes={
-                str(spec.game_path): {"bind": "/data", "mode": "rw"},
-                str(spec.paper_jar): {"bind": "/opt/paper/paper.jar", "mode": "ro"},
-            },
+            ports=ports,
+            volumes=volumes,
             labels={
                 "managed-by": "mc-minigame-manager",
                 "mc-manager.run-id": spec.run_id,
             },
             network_disabled=False,
             read_only=True,
-            tmpfs={"/tmp": "rw,noexec,nosuid,size=256m"},
+            tmpfs={"/tmp": "rw,exec,nosuid,nodev,size=256m"},
             cap_drop=["ALL"],
             security_opt=["no-new-privileges:true"],
             mem_limit=memory_bytes,
@@ -85,6 +85,16 @@ class DockerRuntime(RuntimeBackend):
             restart_policy={"Name": "no"},
         )
         return str(container.id)
+
+    def image_exists(self, image: str) -> bool:
+        try:
+            self.client.images.get(image)
+            return True
+        except ImageNotFound:
+            return False
+
+    def pull_image(self, image: str) -> None:
+        self.client.images.pull(image)
 
     def wait_ready(self, run_id: str, port: int, timeout_seconds: int) -> bool:
         deadline = time.monotonic() + timeout_seconds
@@ -113,7 +123,9 @@ class DockerRuntime(RuntimeBackend):
         container.reload()
         if container.status == "exited":
             state = container.attrs.get("State", {})
-            graceful = int(state.get("ExitCode", 1)) == 0 and not state.get("OOMKilled", False)
+            graceful = int(state.get("ExitCode", 1)) in {0, 128 + 15} and not state.get(
+                "OOMKilled", False
+            )
             with suppress(NotFound):
                 container.remove(force=True)
             return graceful
@@ -129,9 +141,13 @@ class DockerRuntime(RuntimeBackend):
             except NotFound:
                 return True
             if container.status == "exited":
+                state = container.attrs.get("State", {})
+                graceful = int(state.get("ExitCode", 1)) in {0, 128 + 15} and not state.get(
+                    "OOMKilled", False
+                )
                 with suppress(NotFound):
                     container.remove()
-                return True
+                return graceful
             time.sleep(0.25)
 
         with suppress(NotFound):

@@ -1,4 +1,5 @@
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Sequence
 
 from starlette.responses import JSONResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -9,7 +10,7 @@ class RequestBodyTooLarge(Exception):
 
 
 class RequestSizeLimitMiddleware:
-    """Reject oversized map uploads while ASGI is still receiving the request body."""
+    """Reject oversized uploads while ASGI is still receiving the request body."""
 
     def __init__(
         self,
@@ -17,13 +18,32 @@ class RequestSizeLimitMiddleware:
         *,
         max_bytes: int,
         path: str = "/api/maps",
+        route_limits: Sequence[tuple[str, str | re.Pattern[str], int]] | None = None,
     ) -> None:
         self.app = app
         self.max_bytes = max_bytes
         self.path = path
+        self.route_limits = (
+            list(route_limits) if route_limits is not None else [("POST", path, max_bytes)]
+        )
+
+    def _matched_limit(self, method: str, request_path: str) -> int | None:
+        for route_method, pattern, limit in self.route_limits:
+            if method != route_method:
+                continue
+            if isinstance(pattern, str):
+                if request_path == pattern:
+                    return limit
+            elif pattern.fullmatch(request_path):
+                return limit
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != self.path:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = self._matched_limit(scope["method"], scope["path"])
+        if limit is None:
             await self.app(scope, receive, send)
             return
 
@@ -31,7 +51,7 @@ class RequestSizeLimitMiddleware:
         content_length = headers.get(b"content-length")
         if content_length is not None:
             try:
-                if int(content_length) > self.max_bytes:
+                if int(content_length) > limit:
                     await self._reject(scope, receive, send)
                     return
             except ValueError:
@@ -45,7 +65,7 @@ class RequestSizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > limit:
                     raise RequestBodyTooLarge
             return message
 

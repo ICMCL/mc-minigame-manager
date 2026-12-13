@@ -1,5 +1,9 @@
 export type ResourceState = 'preparing' | 'ready' | 'failed'
 export type MapSourceType = 'uploaded' | 'generated'
+export type ServerCore = 'paper' | 'fabric'
+export type AddonSourceType = 'uploaded' | 'modrinth'
+export type RecordingKind = 'player' | 'chunk'
+export type RecordingFormat = 'flashback' | 'replay_mod'
 export type RuntimeState =
   | 'preparing'
   | 'starting'
@@ -9,7 +13,7 @@ export type RuntimeState =
   | 'stopped'
   | 'failed'
   | 'unknown'
-export type TaskType = 'create_game' | 'delete_game' | 'start' | 'stop' | 'load_backup'
+export type TaskType = 'create_game' | 'delete_game' | 'start' | 'stop' | 'load_backup' | 'prepare_runtime'
 export type TaskStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled'
 export type PortState = 'free' | 'reserved' | 'active' | 'releasing'
 
@@ -71,6 +75,25 @@ export interface UpdateMapInput {
   resource_pack_prompt?: string | null
 }
 
+export interface RecordingChunkArea {
+  name: string
+  dimension: string
+  from_x: number
+  from_z: number
+  to_x: number
+  to_z: number
+}
+
+export interface GameAddonConfig {
+  managed_addons: string[]
+  custom_addon_ids: number[]
+  voice_enabled: boolean
+  voice_broadcast_range: number
+  recording_enabled: boolean
+  recording_chunks: RecordingChunkArea[]
+  memory_override: string | null
+}
+
 export interface Game {
   game_id: number
   map_id: number
@@ -78,6 +101,7 @@ export interface Game {
   mc_version: string
   paper_build: string
   java_major: number
+  server_core: ServerCore
   state: ResourceState
   name: string
   created_at: string
@@ -86,7 +110,22 @@ export interface Game {
   port: number | null
   public_address: string | null
   backups: Backup[]
-  server_settings: ServerSettings
+  recording_count: number
+  server_settings: ServerSettings & { connection_throttle?: number | null }
+  addon_config: GameAddonConfig
+}
+
+export interface CreateGameOptions {
+  serverCore?: ServerCore
+  addonConfig?: GameAddonConfig
+  autoStart?: boolean
+  port?: number
+}
+
+export interface UpdateGameInput {
+  name?: string
+  server_settings?: ServerSettings & { connection_throttle?: number | null }
+  addon_config?: GameAddonConfig
 }
 
 export interface GameLogs {
@@ -118,6 +157,9 @@ export interface RunningGame {
   game_id: number
   game_name: string
   mc_version: string
+  server_core?: ServerCore
+  voice_enabled?: boolean
+  recording_enabled?: boolean
   last_played_at: string | null
   observed_state: RuntimeState
   port: number
@@ -147,7 +189,7 @@ export interface ApiErrorBody {
 
 export interface TaskAccepted {
   task_id: string
-  game_id: number
+  game_id?: number | null
   status: TaskStatus
   map_id?: number
   port?: number
@@ -186,6 +228,118 @@ export interface GenerateMapInput {
 export interface PaperVersion {
   version: string
   java_major: number
+}
+
+export interface CoreVersion {
+  version: string
+  java_major: number
+  paper_supported: boolean
+  fabric_supported: boolean
+}
+
+export interface ManagedAddonCatalogItem {
+  key: string
+  name: string
+  description: string
+  category: 'optimization' | 'recording' | 'voice' | 'utility'
+  supported_cores: ServerCore[]
+  default_enabled: boolean
+  recommended: boolean
+  requires_client_mod: boolean
+  available: boolean
+  bundled_by_core: boolean
+  reason: string | null
+  modrinth_project_id: string | null
+}
+
+export interface AddonRecord {
+  addon_id: number
+  name: string
+  slug: string
+  source_type: AddonSourceType
+  supported_cores: ServerCore[]
+  modrinth_project_id: string | null
+  version: string | null
+  mc_versions: string[]
+  sha256: string | null
+  filename: string | null
+  size_bytes: number | null
+  requires_client_mod: boolean
+  default_enabled: boolean
+  extra_metadata: Record<string, unknown>
+  created_at: string
+}
+
+export interface ModrinthSearchHit {
+  project_id: string
+  slug: string
+  title: string
+  description: string
+  author: string
+  icon_url: string | null
+  downloads: number
+  supported_cores: ServerCore[]
+  requires_client_mod: boolean
+  already_managed: boolean
+  already_imported_id: number | null
+}
+
+export interface RecordingItem {
+  recording_id: number
+  game_id: number
+  run_id: string | null
+  kind: RecordingKind
+  format: RecordingFormat
+  target_name: string
+  player_uuid: string | null
+  mc_version: string
+  voice_recorded: boolean
+  duration_ms: number | null
+  size_bytes: number
+  sha256: string
+  filename: string
+  clean_shutdown: boolean
+  created_at: string
+}
+
+export interface RecordingRunGroup {
+  run_id: string
+  bundle_available: boolean
+  created_at: string
+  clean_shutdown: boolean
+  voice_recorded: boolean
+  total_size_bytes: number
+  recordings: RecordingItem[]
+}
+
+export interface DownloadTicket {
+  url: string
+  expires_at: string
+}
+
+export interface RuntimeImageStatus {
+  java_major: number
+  image: string
+  present: boolean
+}
+
+export interface CachedArtifact {
+  kind: 'paper' | 'fabric' | 'modrinth'
+  filename: string
+  size_bytes: number
+  label: string
+  version: string | null
+}
+
+export interface RuntimeOverview {
+  backend: string
+  worker_updated_at: string | null
+  container_memory: string
+  recording_container_memory: string
+  max_container_memory: string
+  images: RuntimeImageStatus[]
+  cached_artifacts: CachedArtifact[]
+  cached_total_bytes: number
 }
 
 export interface ChunkedUploadCreated {

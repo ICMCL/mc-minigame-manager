@@ -11,8 +11,10 @@ from mc_manager.db import Database
 from mc_manager.enums import ObservedState, TaskStatus
 from mc_manager.models import BackupRecord, GameRecord, MapRecord, RunRecord, TaskRecord
 from mc_manager.runtime.base import RuntimeBackend
+from mc_manager.schemas import GameAddonConfig
 from mc_manager.services.backups import BackupService
 from mc_manager.services.ports import PortService
+from mc_manager.services.recordings import RecordingService
 from mc_manager.services.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -69,6 +71,18 @@ class Reconciler:
                     run.last_error = "reconcile: runtime missing after manager restart"
                     run.stopped_at = datetime.now(UTC)
                     PortService.release(session, run.run_id, run.generation)
+                    storage = Storage(
+                        self.settings.storage_root, self.settings.worker_staging_root
+                    )
+                    recording_service = RecordingService(self.settings, storage)
+                    addon_config = GameAddonConfig.model_validate(run.game.addon_config)
+                    recording_service.finalize_run(
+                        session,
+                        run.game,
+                        run,
+                        clean_shutdown=False,
+                        voice_recorded=addon_config.voice_enabled,
+                    )
                     continue
                 if run.observed_state == ObservedState.STARTING and self.runtime.wait_ready(
                     run.run_id, run.port, 2
@@ -87,6 +101,7 @@ class Reconciler:
             self.settings.map_root,
             self.settings.game_root,
             self.settings.backup_root,
+            self.settings.recording_root,
             self.settings.worker_staging_root,
         ):
             root.mkdir(parents=True, exist_ok=True)
@@ -155,7 +170,11 @@ class Reconciler:
             "map_id",
             map_paths,
         )
-        for root in (self.settings.game_root, self.settings.backup_root):
+        for root in (
+            self.settings.game_root,
+            self.settings.backup_root,
+            self.settings.recording_root,
+        ):
             self._recover_delete_directories(
                 root,
                 DELETE_GAME_PATTERN,
@@ -189,8 +208,10 @@ class Reconciler:
                 task.step = f"retry:{task.step}"
 
         backups = BackupService(self.settings, storage)
+        recordings = RecordingService(self.settings, storage)
         with self.database.session_factory.begin() as session:
             backups.collect_garbage(session)
+            recordings.collect_garbage(session)
 
     @staticmethod
     def _recover_delete_directories(

@@ -12,12 +12,33 @@ class MapSourceType(StrEnum):
     GENERATED = "generated"
 
 
+class ServerCore(StrEnum):
+    PAPER = "paper"
+    FABRIC = "fabric"
+
+
+class AddonSourceType(StrEnum):
+    UPLOADED = "uploaded"
+    MODRINTH = "modrinth"
+
+
+class RecordingKind(StrEnum):
+    PLAYER = "player"
+    CHUNK = "chunk"
+
+
+class RecordingFormat(StrEnum):
+    FLASHBACK = "flashback"
+    REPLAY_MOD = "replay_mod"
+
+
 class TaskType(StrEnum):
     CREATE_GAME = "create_game"
     DELETE_GAME = "delete_game"
     START = "start"
     STOP = "stop"
     LOAD_BACKUP = "load_backup"
+    PREPARE_RUNTIME = "prepare_runtime"
 
 
 class TaskStatus(StrEnum):

@@ -13,8 +13,8 @@ describe('ServerSettingsFields', () => {
     const numeric = wrapper.emitted('update:modelValue')?.at(-1)?.[0]
     expect(numeric).toMatchObject({ spawn_protection: 0, custom: {} })
 
-    const pvp = wrapper.findAll('select')[2]
-    await pvp?.setValue('false')
+    const pvpOff = wrapper.get('[data-setting="pvp"]').findAll('button')[2]
+    await pvpOff?.trigger('click')
     const boolean = wrapper.emitted('update:modelValue')?.at(-1)?.[0]
     expect(boolean).toMatchObject({ pvp: false, custom: {} })
   })

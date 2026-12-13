@@ -23,11 +23,15 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from mc_manager.enums import (
+    AddonSourceType,
     DesiredState,
     MapSourceType,
     ObservedState,
     PortState,
+    RecordingFormat,
+    RecordingKind,
     ResourceState,
+    ServerCore,
     TaskStatus,
     TaskType,
 )
@@ -114,7 +118,13 @@ class GameRecord(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     relative_path: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
     content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    server_core: Mapped[ServerCore] = mapped_column(
+        enum_type(ServerCore, "server_core"),
+        default=ServerCore.PAPER,
+        nullable=False,
+    )
     server_settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    addon_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     task_lock_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -126,10 +136,17 @@ class GameRecord(Base):
     backups: Mapped[list[BackupRecord]] = relationship(
         back_populates="game", cascade="all, delete-orphan", lazy="selectin"
     )
+    recordings: Mapped[list[RecordingRecord]] = relationship(
+        back_populates="game", cascade="all, delete-orphan", lazy="select"
+    )
 
     @property
     def retained_backups(self) -> list[BackupRecord]:
         return [backup for backup in self.backups if backup.retained]
+
+    @property
+    def retained_recordings(self) -> list[RecordingRecord]:
+        return [recording for recording in self.recordings if recording.retained]
 
 
 class BackupRecord(Base):
@@ -232,6 +249,7 @@ class TaskRecord(Base):
     backup_id: Mapped[str | None] = mapped_column(String(32))
     requested_port: Mapped[int | None] = mapped_column(Integer)
     backup_requested: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    auto_start: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     run_id: Mapped[str | None] = mapped_column(
         ForeignKey("runs.run_id", ondelete="SET NULL"), index=True
     )
@@ -257,3 +275,73 @@ Index(
     unique=True,
     sqlite_where=text("type = 'stop' AND status IN ('pending','running')"),
 )
+
+
+class AddonRecord(Base):
+    __tablename__ = "addons"
+    __table_args__ = (
+        UniqueConstraint("modrinth_project_id", name="uq_addons_modrinth_project"),
+    )
+
+    addon_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    slug: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    source_type: Mapped[AddonSourceType] = mapped_column(
+        enum_type(AddonSourceType, "addon_source_type"), nullable=False
+    )
+    supported_cores: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    modrinth_project_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mc_versions: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    requires_client_mod: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    default_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    extra_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class RecordingRecord(Base):
+    __tablename__ = "recordings"
+
+    recording_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    game_id: Mapped[int] = mapped_column(
+        ForeignKey("games.game_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.run_id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind: Mapped[RecordingKind] = mapped_column(
+        enum_type(RecordingKind, "recording_kind"), nullable=False
+    )
+    format: Mapped[RecordingFormat] = mapped_column(
+        enum_type(RecordingFormat, "recording_format"), nullable=False
+    )
+    target_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    player_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    mc_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    voice_recorded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    relative_path: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
+    clean_shutdown: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    retained: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    game: Mapped[GameRecord] = relationship(back_populates="recordings")
+
+
+class RuntimeKV(Base):
+    __tablename__ = "runtime_kv"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

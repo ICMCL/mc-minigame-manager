@@ -63,10 +63,13 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=1.0, gt=0)
     task_lease_seconds: int = Field(default=120, ge=10)
     start_timeout_seconds: int = Field(default=180, ge=10)
-    papermc_user_agent: str = "mc-minigame-manager/0.2.0 (ops@example.com)"
+    papermc_user_agent: str = "mc-minigame-manager/0.3.0 (ops@example.com)"
     allow_unstable_paper: bool = False
     paper_allowed_hosts: str = "fill.papermc.io,fill-data.papermc.io"
+    fabric_allowed_hosts: str = "meta.fabricmc.net,maven.fabricmc.net"
+    modrinth_allowed_hosts: str = "api.modrinth.com,cdn.modrinth.com"
     max_artifact_bytes: int = Field(default=512 * 1024**2, ge=1)
+    max_addon_bytes: int = Field(default=128 * 1024**2, ge=1)
     default_operators_json: str = "{}"
 
     max_upload_bytes: int = Field(default=2 * 1024**3, ge=1)
@@ -91,6 +94,8 @@ class Settings(BaseSettings):
         '"21":"eclipse-temurin:21-jdk","25":"eclipse-temurin:25-jdk"}'
     )
     container_memory: str = "2g"
+    recording_container_memory: str = "4g"
+    max_container_memory: str = "12g"
     container_cpus: float = Field(default=2.0, gt=0)
 
     @model_validator(mode="after")
@@ -186,6 +191,22 @@ class Settings(BaseSettings):
         }
 
     @cached_property
+    def allowed_fabric_hosts(self) -> set[str]:
+        return {
+            host.strip().lower()
+            for host in self.fabric_allowed_hosts.split(",")
+            if host.strip()
+        }
+
+    @cached_property
+    def allowed_modrinth_hosts(self) -> set[str]:
+        return {
+            host.strip().lower()
+            for host in self.modrinth_allowed_hosts.split(",")
+            if host.strip()
+        }
+
+    @cached_property
     def default_operators(self) -> dict[str, str]:
         return _parse_default_operators(self.default_operators_json)
 
@@ -204,6 +225,14 @@ class Settings(BaseSettings):
     @property
     def artifact_root(self) -> Path:
         return self.storage_root / "artifacts"
+
+    @property
+    def addon_root(self) -> Path:
+        return self.storage_root / "addons"
+
+    @property
+    def recording_root(self) -> Path:
+        return self.storage_root / "recordings"
 
     @property
     def upload_root(self) -> Path:
@@ -227,6 +256,8 @@ class Settings(BaseSettings):
             self.game_root,
             self.backup_root,
             self.artifact_root,
+            self.addon_root,
+            self.recording_root,
             self.upload_root,
             self.api_staging_root,
             self.worker_staging_root,

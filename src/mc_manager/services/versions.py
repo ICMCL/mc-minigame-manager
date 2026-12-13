@@ -32,8 +32,37 @@ class MapArchiveInspection:
     version_error_message: str | None = None
 
 
+def parse_mc_release(mc_version: str) -> tuple[int, int, int] | None:
+    match = MINECRAFT_VERSION.fullmatch(mc_version)
+    if match is None:
+        return None
+    major, minor, patch = (int(value or 0) for value in match.groups())
+    return (major, minor, patch)
+
+
+def version_at_least(mc_version: str, minimum: tuple[int, int, int]) -> bool:
+    parsed = parse_mc_release(mc_version)
+    return parsed is not None and parsed >= minimum
+
+
+def supports_fabric(mc_version: str) -> bool:
+    return version_at_least(mc_version, (1, 14, 0))
+
+
+def supports_server_replay(mc_version: str) -> bool:
+    return version_at_least(mc_version, (1, 17, 1))
+
+
+def supports_voice_chat(mc_version: str) -> bool:
+    return version_at_least(mc_version, (1, 16, 5))
+
+
+def paper_bundles_spark(mc_version: str) -> bool:
+    return version_at_least(mc_version, (1, 21, 0))
+
+
 def required_java_major(mc_version: str) -> int:
-    """Return the Java major required by Paper for a Minecraft release."""
+    """Return the Java major required by Paper/Fabric for a Minecraft release."""
     stripped = mc_version.strip()
     match = MINECRAFT_VERSION.fullmatch(mc_version)
     if match is None:
@@ -54,7 +83,7 @@ def required_java_major(mc_version: str) -> int:
     elif major == 26 and minor >= 1:
         return 25
     raise ValueError(
-        f"Minecraft {stripped} 不在当前 Paper Java 兼容表中 (支持 1.7.10-1.21.11 及 26.1+)"
+        f"Minecraft {stripped} 不在当前 Java 兼容表中 (支持 1.7.10-1.21.11 及 26.1+)"
     )
 
 

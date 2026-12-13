@@ -13,11 +13,13 @@ from mc_manager.enums import (
     DesiredState,
     ObservedState,
     ResourceState,
+    ServerCore,
     TaskStatus,
     TaskType,
 )
 from mc_manager.errors import ConflictError, NotFoundError, ValidationError
 from mc_manager.models import (
+    AddonRecord,
     BackupRecord,
     GameRecord,
     MapRecord,
@@ -25,6 +27,8 @@ from mc_manager.models import (
     RunRecord,
     TaskRecord,
 )
+from mc_manager.schemas import GameAddonConfig
+from mc_manager.services.addons import validate_game_addon_config
 from mc_manager.services.ports import PortService
 
 LIVE_STATES = {
@@ -44,7 +48,32 @@ def request_hash(payload: dict[str, Any]) -> str:
 
 class TaskService:
     def __init__(self, settings: Settings) -> None:
+        self.settings = settings
         self.ports = PortService(settings.port_min, settings.port_max)
+
+    def validate_custom_addons(
+        self, session: Session, core: ServerCore, addon_ids: list[int]
+    ) -> None:
+        if not addon_ids:
+            return
+        records = list(
+            session.scalars(
+                select(AddonRecord).where(AddonRecord.addon_id.in_(addon_ids))
+            ).all()
+        )
+        found = {record.addon_id: record for record in records}
+        missing = [addon_id for addon_id in addon_ids if addon_id not in found]
+        if missing:
+            raise ValidationError(
+                "addon_not_found", f"指定的自定义扩展不存在: {missing}"
+            )
+        for addon_id in addon_ids:
+            record = found[addon_id]
+            if core.value not in record.supported_cores:
+                raise ValidationError(
+                    "addon_core_mismatch",
+                    f"自定义扩展 {record.name} 不支持 {core.value} 核心",
+                )
 
     @staticmethod
     def _idempotent(
@@ -67,7 +96,11 @@ class TaskService:
         *,
         map_id: int,
         name: str | None,
+        server_core: ServerCore = ServerCore.PAPER,
         server_settings: Mapping[str, object] | None,
+        addon_config: GameAddonConfig | None = None,
+        auto_start: bool = False,
+        port: int | None = None,
         idempotency_key: str | None,
     ) -> tuple[TaskRecord, GameRecord]:
         source = session.get(MapRecord, map_id)
@@ -76,12 +109,25 @@ class TaskService:
         final_settings = dict(
             source.server_settings if server_settings is None else server_settings
         )
+        resolved_addons = addon_config or GameAddonConfig()
+        validate_game_addon_config(
+            server_core,
+            source.mc_version,
+            resolved_addons,
+            max_container_memory=self.settings.max_container_memory,
+        )
+        self.validate_custom_addons(session, server_core, resolved_addons.custom_addon_ids)
+        addon_payload = resolved_addons.model_dump(mode="json")
         payload_hash = request_hash(
             {
                 "type": "create_game",
                 "map_id": map_id,
                 "name": name,
+                "server_core": server_core.value,
                 "server_settings": final_settings,
+                "addon_config": addon_payload,
+                "auto_start": auto_start,
+                "port": port,
             }
         )
         existing = self._idempotent(session, idempotency_key, payload_hash)
@@ -97,8 +143,10 @@ class TaskService:
             state=ResourceState.PREPARING,
             name=(name or source.name).strip(),
             relative_path=f"pending/{task_id}",
+            server_core=server_core,
             task_lock_id=task_id,
             server_settings=final_settings,
+            addon_config=addon_payload,
         )
         session.add(game)
         session.flush()
@@ -111,6 +159,8 @@ class TaskService:
             request_hash=payload_hash,
             map_id=source.map_id,
             game_id=game.game_id,
+            requested_port=port,
+            auto_start=auto_start,
         )
         session.add(task)
         try:
@@ -124,6 +174,36 @@ class TaskService:
                     return existing, existing_game
             raise ConflictError("concurrent_task", "创建游戏时发生并发冲突") from error
         return task, game
+
+    def create_prepare_runtime(
+        self,
+        session: Session,
+        *,
+        java_majors: list[int],
+        idempotency_key: str | None,
+    ) -> TaskRecord:
+        configured_majors = sorted(self.settings.java_images)
+        selected = sorted(set(java_majors)) if java_majors else configured_majors
+        invalid = [major for major in selected if major not in self.settings.java_images]
+        if invalid:
+            raise ValidationError(
+                "java_image_not_configured", f"未配置对应 Java 容器镜像: {invalid}"
+            )
+        payload_hash = request_hash({"type": "prepare_runtime", "java_majors": selected})
+        existing = self._idempotent(session, idempotency_key, payload_hash)
+        if existing is not None:
+            return existing
+        task = TaskRecord(
+            task_id=str(uuid.uuid4()),
+            type=TaskType.PREPARE_RUNTIME,
+            status=TaskStatus.PENDING,
+            idempotency_key=idempotency_key,
+            request_hash=payload_hash,
+            result={"java_majors": selected},
+        )
+        session.add(task)
+        session.commit()
+        return task
 
     def create_start(
         self,

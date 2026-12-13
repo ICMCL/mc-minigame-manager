@@ -4,7 +4,8 @@ import time
 from collections.abc import Sequence
 from typing import Any, TypeGuard, cast
 
-from mc_manager.runtime.base import RuntimeBackend, RuntimeSpec
+from mc_manager.runtime.base import RuntimeBackend, RuntimeSpec, build_java_command
+from mc_manager.services.addons import compute_jvm_heap_mb
 
 
 class PodmanError(RuntimeError):
@@ -84,8 +85,9 @@ class PodmanRuntime(RuntimeBackend):
         return str(state.get("Status", "")).lower()
 
     def start(self, spec: RuntimeSpec) -> str:
-        if spec.paper_jar is None:
-            raise ValueError("Podman runtime requires a Paper JAR")
+        server_jar = spec.resolved_server_jar
+        if server_jar is None:
+            raise ValueError("Podman runtime requires a server JAR")
         existing = self._inspect(spec.run_id)
         if existing is not None:
             state = existing.get("State", {})
@@ -93,65 +95,41 @@ class PodmanRuntime(RuntimeBackend):
                 self._run(["start", spec.container_name])
             return str(existing.get("Id", spec.container_name))
 
-        image_exists = self._run(["image", "exists", spec.image], check=False)
-        if image_exists.returncode != 0:
-            self._run(
-                ["pull", spec.image],
-                timeout=self.pull_timeout_seconds,
-            )
+        if not self.image_exists(spec.image):
+            self.pull_image(spec.image)
 
-        result = self._run(
-            [
-                "run",
-                "--detach",
-                "--name",
-                spec.container_name,
-                "--label",
-                "managed-by=mc-minigame-manager",
-                "--label",
-                f"mc-manager.run-id={spec.run_id}",
-                "--log-driver",
-                "k8s-file",
-                "--workdir",
-                "/data",
-                "--publish",
-                f"[::]:{spec.port}:25565/tcp",
-                "--volume",
-                f"{spec.game_path}:/data:rw",
-                "--volume",
-                f"{spec.paper_jar}:/opt/paper/paper.jar:ro",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,exec,nosuid,nodev,size=256m",
-                "--cap-drop",
-                "ALL",
-                "--security-opt",
-                "no-new-privileges",
-                "--memory",
-                spec.java_memory,
-                "--memory-swap",
-                spec.java_memory,
-                "--pids-limit",
-                "512",
-                "--cpus",
-                str(self.cpus),
-                "--restart",
-                "no",
-                spec.image,
-                "java",
-                "-Duser.timezone=Asia/Shanghai",
-                f"-Xms{spec.java_memory}",
-                f"-Xmx{spec.java_memory}",
-                "-XX:+UseG1GC",
-                "-jar",
-                "/opt/paper/paper.jar",
-                "--port",
-                "25565",
-                "--nogui",
-            ],
-            timeout=120,
+        jar_target, java_args = build_java_command(
+            spec, default_heap_mb=compute_jvm_heap_mb(spec.java_memory)
         )
-        return result.stdout.strip()
+        command = [
+            "run", "--detach", "--name", spec.container_name,
+            "--label", "managed-by=mc-minigame-manager",
+            "--label", f"mc-manager.run-id={spec.run_id}",
+            "--log-driver", "k8s-file", "--workdir", "/data",
+            "--publish", f"[::]:{spec.port}:25565/tcp",
+            *(["--publish", f"[::]:{spec.port}:25565/udp"] if spec.enable_voice_udp else []),
+            "--volume", f"{spec.game_path}:/data:rw",
+            "--volume", f"{server_jar}:{jar_target}:ro",
+            *(
+                ["--volume", f"{spec.recordings_path}:/recordings:rw"]
+                if spec.recordings_path is not None
+                else []
+            ),
+            "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", spec.java_memory, "--memory-swap", spec.java_memory,
+            "--pids-limit", "512", "--cpus", str(self.cpus), "--restart", "no",
+            spec.image,
+            *java_args,
+        ]
+        return self._run(command, timeout=120).stdout.strip()
+
+    def image_exists(self, image: str) -> bool:
+        result = self._run(["image", "exists", image], check=False)
+        return result.returncode == 0
+
+    def pull_image(self, image: str) -> None:
+        self._run(["pull", image], timeout=self.pull_timeout_seconds)
 
     def wait_ready(self, run_id: str, port: int, timeout_seconds: int) -> bool:
         deadline = time.monotonic() + timeout_seconds

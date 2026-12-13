@@ -27,12 +27,15 @@ def test_initial_migration_creates_control_plane_schema(
         "runs",
         "port_leases",
         "tasks",
+        "addons",
+        "recordings",
+        "runtime_kv",
     } <= tables
     assert "runtime_instances" not in tables
     assert "operations" not in tables
     with engine.connect() as connection:
         revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
-    assert revision == "20260904_0005"
+    assert revision == "20261213_0006"
     get_settings.cache_clear()
 
 
@@ -225,6 +228,14 @@ def test_v5_migration_recovers_stale_alembic_batch_tables(
         "server_settings",
     }
     assert {column["name"] for column in inspector.get_columns("games")} >= {
-        "server_settings"
+        "server_settings",
+        "server_core",
+        "addon_config",
     }
+    assert {column["name"] for column in inspector.get_columns("tasks")} >= {"auto_start"}
+    assert {"addons", "recordings", "runtime_kv"} <= set(inspector.get_table_names())
+    with engine.connect() as connection:
+        assert connection.execute(
+            text("SELECT server_core, addon_config FROM games")
+        ).all() == [("paper", "{}")]
     get_settings.cache_clear()
