@@ -74,7 +74,7 @@ async function removeMap(){
       </section>
       <section class="panel"><div class="panel-heading"><div><span class="section-index">{{ mapQuery.data.value.resource_pack ? '04' : '03' }}</span><h2>由此创建的游戏</h2></div><RouterLink to="/games">游戏列表 →</RouterLink></div>
         <div v-if="gamesQuery.isError.value"><p class="inline-error">关联游戏加载失败。</p><button class="button ghost small" @click="gamesQuery.refetch()">重新加载</button></div>
-        <div v-else-if="related.length" class="compact-entities"><RouterLink v-for="game in related" :key="game.game_id" :to="`/games/${game.game_id}`"><div class="game-avatar">{{ game.name.slice(0,2).toUpperCase() }}</div><div><strong>{{ game.name }}</strong><small>Game #{{ game.game_id }} · {{ formatDate(game.last_played_at) }}</small></div><span>›</span></RouterLink></div>
+        <div v-else-if="related.length" class="compact-entities"><RouterLink v-for="game in related" :key="game.game_id" :to="`/games/${game.game_id}`"><div><strong>{{ game.name }}</strong><small>Game #{{ game.game_id }} · {{ formatDate(game.last_played_at) }}</small></div><span>›</span></RouterLink></div>
         <EmptyState v-else title="还没有游戏" description="从此地图创建一个独立、可反复启停的游戏。" icon="◆"><button class="button primary small" :disabled="!canCreate" @click="createOpen=true">创建游戏</button></EmptyState>
       </section>
       <CreateGameDialog :open="createOpen" :maps="[mapQuery.data.value]" :initial-map-id="mapId" @close="createOpen=false" @created="(id)=>router.push(`/games/${id}`)" />

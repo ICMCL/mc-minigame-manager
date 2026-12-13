@@ -155,7 +155,6 @@ function closeStart() { if (!busy.value) startOpen.value = false }
     <div class="breadcrumb"><RouterLink to="/games">游戏</RouterLink><span>/</span><span>Game #{{ gameId }}</span></div>
     <template v-if="game">
       <header class="detail-hero">
-        <div class="game-avatar detail-avatar">{{ game.name.slice(0, 2).toUpperCase() }}</div>
         <div class="detail-title">
           <div class="eyebrow">Persistent game</div>
           <h1>{{ game.name }}</h1>

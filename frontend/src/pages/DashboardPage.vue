@@ -54,7 +54,6 @@ const runningGames = computed(() => status.value?.running_games ?? [])
         <div class="panel-heading"><div><span class="section-index">01</span><h2>运行中的游戏</h2></div><RouterLink to="/games">查看全部 →</RouterLink></div>
         <div v-if="runningGames.length" class="running-list">
           <RouterLink v-for="item in runningGames" :key="item.game_id" :to="`/games/${item.game_id}`" class="running-row">
-            <div class="game-avatar">{{ item.game_name.slice(0, 2).toUpperCase() }}</div>
             <div class="running-name"><strong>{{ item.game_name }}</strong><span>{{ item.server_core === 'fabric' ? 'Fabric' : 'Paper' }} · MC {{ item.mc_version }} · #{{ item.game_id }}<template v-if="item.voice_enabled"> · 🎙</template><template v-if="item.recording_enabled"> · ⏺</template> · {{ formatDate(item.last_played_at) }}</span></div>
             <StatusBadge :label="runtimeLabels[item.observed_state]" :tone="toneForStatus(item.observed_state)" />
             <CopyAddress v-if="item.public_address" :address="item.public_address" /><code v-else>:{{ item.port }}</code><span class="row-arrow">›</span>
