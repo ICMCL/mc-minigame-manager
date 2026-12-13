@@ -10,6 +10,7 @@ dist/
 build/
 *.egg-info/
 frontend/node_modules/
+src/mc_manager/static/
 .env
 .env.*
 !/.env.example
