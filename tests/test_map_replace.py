@@ -290,3 +290,39 @@ def test_reconciler_recovers_interrupted_map_replacement(
     assert (map_dir / "world" / "level.dat").read_bytes() == b"original"
     assert not old_dir.exists()
     assert not new_dir.exists()
+
+
+def test_map_icon_detection_and_download(
+    app_client: tuple[TestClient, Worker, FakeRuntime],
+    upload_map,
+) -> None:
+    client, _, _ = app_client
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+    with_icon_id = upload_map(
+        client,
+        make_map_zip({"level.dat": b"world-a", "icon.png": png_bytes}),
+    )
+    without_icon_id = upload_map(
+        client,
+        make_map_zip({"level.dat": b"world-b"}),
+    )
+    invalid_icon_id = upload_map(
+        client,
+        make_map_zip({"level.dat": b"world-c", "icon.png": b"<svg>not-a-png</svg>"}),
+    )
+
+    listed = {item["map_id"]: item for item in client.get("/api/maps").json()}
+    assert listed[with_icon_id]["has_icon"] is True
+    assert listed[without_icon_id]["has_icon"] is False
+    assert listed[invalid_icon_id]["has_icon"] is False
+
+    assert client.get(f"/api/maps/{with_icon_id}").json()["has_icon"] is True
+    icon_resp = client.get(f"/api/maps/{with_icon_id}/icon")
+    assert icon_resp.status_code == 200
+    assert icon_resp.headers["content-type"] == "image/png"
+    assert icon_resp.content == png_bytes
+
+    assert client.get(f"/api/maps/{without_icon_id}/icon").status_code == 404
+    assert client.get(f"/api/maps/{invalid_icon_id}/icon").status_code == 404
+

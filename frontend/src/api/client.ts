@@ -196,6 +196,26 @@ export const api = {
   health: () => request<{ status: string }>('/healthz'),
   maps: () => request<MapRecord[]>('/api/maps'),
   map: (mapId: number) => request<MapRecord>(`/api/maps/${mapId}`),
+  mapIcon: async (mapId: number): Promise<Blob | null> => {
+    const token = tokenSession.get()
+    const headers = new Headers()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    try {
+      const response = await fetch(`/api/maps/${mapId}/icon`, { headers, cache: 'no-cache' })
+      if (response.status === 401) {
+        tokenSession.clear()
+        window.dispatchEvent(new CustomEvent('mc-manager:unauthorized'))
+        return null
+      }
+      if (!response.ok) return null
+      const contentType = response.headers.get('Content-Type') ?? ''
+      if (!contentType.toLowerCase().startsWith('image/')) return null
+      const blob = await response.blob()
+      return blob.size > 0 ? blob : null
+    } catch {
+      return null
+    }
+  },
   updateMap: (mapId: number, input: UpdateMapInput) =>
     request<MapRecord>(`/api/maps/${mapId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   paperVersions: () => request<PaperVersion[]>('/api/paper/versions'),

@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import shutil
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,8 @@ from mc_manager.services.versions import read_data_version, required_java_major
 SAFE_RESOURCE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RESOURCE_PACK_STORAGE_NAME = "resource-pack.zip"
 RESOURCE_PACK_METADATA_NAME = "metadata.json"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_MAP_ICON_BYTES = 4 * 1024 * 1024
 RESOURCE_PACK_PROPERTIES = {
     "resource-pack",
     "resource-pack-sha1",
@@ -390,6 +393,82 @@ class MapService:
                 else:
                     path.write_bytes(original)
             raise
+
+    @staticmethod
+    def _read_level_name(map_directory: Path) -> str | None:
+        properties_path = map_directory / "server.properties"
+        try:
+            if not properties_path.is_file() or properties_path.is_symlink():
+                return None
+            for line in properties_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                if line and not line.lstrip().startswith("#") and "=" in line:
+                    key, value = line.split("=", 1)
+                    if key.strip() == "level-name":
+                        candidate = value.strip()
+                        if (
+                            candidate
+                            and candidate not in {".", ".."}
+                            and "/" not in candidate
+                            and "\\" not in candidate
+                        ):
+                            return candidate
+                        return None
+        except OSError:
+            return None
+        return None
+
+    @staticmethod
+    def _is_valid_png(candidate: Path, root: Path) -> bool:
+        try:
+            resolved_root = root.resolve()
+            current = candidate
+            while current != root:
+                if current.is_symlink():
+                    return False
+                current = current.parent
+            info = candidate.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            if info.st_size < len(PNG_SIGNATURE) or info.st_size > MAX_MAP_ICON_BYTES:
+                return False
+            if not candidate.resolve().is_relative_to(resolved_root):
+                return False
+            with candidate.open("rb") as handle:
+                return handle.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
+        except OSError:
+            return False
+
+    def find_icon(self, record: MapRecord) -> Path | None:
+        if record.state != ResourceState.READY:
+            return None
+        try:
+            map_directory = self.storage.resolve(record.relative_path)
+            if not map_directory.is_dir():
+                return None
+        except (ValidationError, OSError):
+            return None
+
+        candidates: list[Path] = []
+        level_name = self._read_level_name(map_directory)
+        if level_name:
+            candidates.append(map_directory / level_name / "icon.png")
+        candidates.extend(
+            (
+                map_directory / "world" / "icon.png",
+                map_directory / "server-icon.png",
+                map_directory / "icon.png",
+            )
+        )
+        seen: set[Path] = set()
+        for candidate in candidates:
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            if self._is_valid_png(candidate, map_directory):
+                return candidate
+        return None
 
     @staticmethod
     def _unwrap_single_root(staging: Path) -> None:

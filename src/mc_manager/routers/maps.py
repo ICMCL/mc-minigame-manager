@@ -419,15 +419,22 @@ async def _receive_multipart_map_upload(
         raise
 
 
+def _map_view(ctx: AppContext, record: MapRecord) -> MapView:
+    view = MapView.model_validate(record)
+    view.has_icon = ctx.maps.find_icon(record) is not None
+    return view
+
+
 @router.get("/api/maps", response_model=list[MapView])
-def list_maps(session: SessionDependency) -> list[MapRecord]:
-    return list(
+def list_maps(ctx: CtxDependency, session: SessionDependency) -> list[MapView]:
+    records = list(
         session.scalars(
             select(MapRecord)
             .where(MapRecord.state == ResourceState.READY)
             .order_by(MapRecord.map_id)
         ).all()
     )
+    return [_map_view(ctx, record) for record in records]
 
 
 @router.get("/api/paper/versions", response_model=list[PaperVersionView])
@@ -454,11 +461,29 @@ async def list_core_versions(ctx: CtxDependency) -> list[CoreVersionView]:
 
 
 @router.get("/api/maps/{map_id}", response_model=MapView)
-def get_map(map_id: int, session: SessionDependency) -> MapRecord:
+def get_map(map_id: int, ctx: CtxDependency, session: SessionDependency) -> MapView:
     record = session.get(MapRecord, map_id)
     if record is None:
         raise NotFoundError("map_not_found", "仓库地图不存在")
-    return record
+    return _map_view(ctx, record)
+
+
+@router.get("/api/maps/{map_id}/icon")
+def get_map_icon(map_id: int, ctx: CtxDependency, session: SessionDependency) -> FileResponse:
+    record = session.get(MapRecord, map_id)
+    if record is None:
+        raise NotFoundError("map_not_found", "仓库地图不存在")
+    icon_path = ctx.maps.find_icon(record)
+    if icon_path is None:
+        raise NotFoundError("map_icon_not_found", "地图没有图标")
+    return FileResponse(
+        icon_path,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.patch("/api/maps/{map_id}", response_model=MapView)
@@ -467,7 +492,7 @@ def update_map(
     request: UpdateMapRequest,
     ctx: CtxDependency,
     session: SessionDependency,
-) -> MapRecord:
+) -> MapView:
     if ctx.database.engine.dialect.name == "sqlite":
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     record = session.get(MapRecord, map_id)
@@ -483,7 +508,8 @@ def update_map(
     )
     if creating is not None:
         raise ConflictError("map_busy", "地图正在创建游戏, 请完成后再编辑")
-    return ctx.maps.update_map(session, record, request)
+    updated = ctx.maps.update_map(session, record, request)
+    return _map_view(ctx, updated)
 
 
 @router.get("/resource-packs/maps/{map_id}/{sha1}/{filename}", include_in_schema=False)
@@ -667,13 +693,14 @@ async def upload_map(
 
 
 @router.put("/api/maps/{map_id}", response_model=MapView)
-async def replace_map(map_id: int, request: Request, ctx: CtxDependency) -> MapRecord:
+async def replace_map(map_id: int, request: Request, ctx: CtxDependency) -> MapView:
     upload_dir, map_path, rp_path, fields, form = await _receive_multipart_map_upload(ctx, request)
     try:
         keep_rp = parse_form_bool(fields.get("keep_resource_pack"), True)
-        return await _replace_saved_map(
+        record = await _replace_saved_map(
             ctx, map_id, map_path, rp_path, fields, keep_resource_pack=keep_rp
         )
+        return _map_view(ctx, record)
     finally:
         await to_thread.run_sync(remove_tree, upload_dir)
         await form.close()

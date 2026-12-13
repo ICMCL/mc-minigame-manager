@@ -8,11 +8,10 @@ import AddMapDialog from '../components/AddMapDialog.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CreateGameDialog from '../components/CreateGameDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
+import MapIconBanner from '../components/MapIconBanner.vue'
 import QueryError from '../components/QueryError.vue'
-import StatusBadge from '../components/StatusBadge.vue'
 import type { MapRecord } from '../api/types'
 import { useToastStore } from '../stores/toasts'
-import { toneForStatus } from '../utils/format'
 
 const queryClient = useQueryClient()
 const router = useRouter()
@@ -42,8 +41,11 @@ async function retryQueries() { await Promise.all([mapsQuery.refetch(), gamesQue
     <QueryError v-if="queryError" :error="queryError" @retry="retryQueries" />
     <section class="map-grid" v-else-if="mapsQuery.data.value?.length">
       <article v-for="map in mapsQuery.data.value" :key="map.map_id" class="map-card">
-        <RouterLink :to="`/maps/${map.map_id}`" class="map-cover"><div class="map-noise"/><span class="version-chip">MC {{ map.mc_version }}</span><div class="map-cube">▦</div></RouterLink>
-        <div class="map-card-body"><div class="map-title"><div><h2>{{ map.name }}</h2><small>Map #{{ map.map_id }}</small></div><StatusBadge :label="map.state==='ready'?'可用':map.state==='preparing'?'导入中':'失败'" :tone="toneForStatus(map.state)" /></div>
+        <RouterLink :to="`/maps/${map.map_id}`" class="map-title">
+          <div class="map-title-text"><h2>{{ map.name }}</h2><small>Map #{{ map.map_id }} · MC {{ map.mc_version }}</small></div>
+          <MapIconBanner :map-id="map.map_id" :map-name="map.name" :has-icon="map.has_icon" variant="title" />
+        </RouterLink>
+        <div class="map-card-body">
           <dl class="map-meta"><div><dt>来源</dt><dd>{{ map.source_type === 'generated' ? '自然生成' : '上传' }}</dd></div><div><dt>Paper</dt><dd>{{ map.paper_build }}</dd></div><div><dt>Java</dt><dd>{{ map.java_major }}</dd></div><div><dt>游戏</dt><dd>{{ usageCount(map.map_id) }}</dd></div></dl>
           <div class="card-actions"><button class="button primary small" :disabled="map.state!=='ready'" @click="createMap=map">创建游戏</button><button class="button ghost small" :disabled="map.state!=='ready'||usageCount(map.map_id)>0" :title="usageCount(map.map_id)?'仍有游戏引用此模板':''" @click="deleteMap=map">删除模板</button></div>
         </div>

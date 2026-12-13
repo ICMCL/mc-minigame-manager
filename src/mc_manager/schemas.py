@@ -138,6 +138,7 @@ class MapView(ApiModel):
     created_at: datetime
     resource_pack: ResourcePackView | None
     server_settings: ServerSettings
+    has_icon: bool = False
 
 
 class UpdateMapRequest(ApiModel):

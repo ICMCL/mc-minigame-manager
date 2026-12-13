@@ -66,6 +66,7 @@ export interface MapRecord {
   created_at: string
   resource_pack: ResourcePack | null
   server_settings: ServerSettings
+  has_icon?: boolean
 }
 
 export interface UpdateMapInput {
