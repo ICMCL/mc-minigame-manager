@@ -15,7 +15,6 @@ const statusQuery = useQuery({ queryKey: ['status'], queryFn: api.status, refetc
 const status = computed(() => statusQuery.data.value)
 const freePorts = computed(() => status.value?.ports.filter((port) => port.state === 'free').length ?? 0)
 const activeTasks = computed(() => status.value?.tasks.filter((task) => ['pending', 'running'].includes(task.status)) ?? [])
-const failedTasks = computed(() => status.value?.tasks.filter((task) => task.status === 'failed').slice(0, 3) ?? [])
 const runningGames = computed(() => status.value?.running_games ?? [])
 </script>
 
@@ -48,10 +47,6 @@ const runningGames = computed(() => status.value?.running_games ?? [])
         <span class="metric-kicker">IN PROGRESS</span><strong>{{ activeTasks.length }}</strong><p>排队或执行中的任务</p>
         <small>{{ activeTasks.length ? '后台正在处理变更' : '队列当前为空' }}</small>
       </article>
-      <article class="metric-card" :class="{ 'danger-card': failedTasks.length }">
-        <span class="metric-kicker">ATTENTION</span><strong>{{ failedTasks.length }}</strong><p>最近失败任务</p>
-        <small>{{ failedTasks.length ? '需要管理员检查' : '最近没有失败任务' }}</small>
-      </article>
     </section>
 
     <div class="dashboard-columns">
@@ -78,11 +73,6 @@ const runningGames = computed(() => status.value?.running_games ?? [])
         <EmptyState v-else title="后台队列空闲" description="创建、启停和恢复操作会显示在这里。" icon="✓" />
       </section>
     </div>
-
-    <section v-if="failedTasks.length" class="panel failure-panel">
-      <div class="panel-heading"><div><span class="section-index">03</span><h2>需要处理</h2></div></div>
-      <TaskProgress v-for="task in failedTasks" :key="task.task_id" :task="task" compact />
-    </section>
     </template>
   </div>
 </template>
