@@ -127,7 +127,7 @@ Idempotency-Key: <客户端生成的唯一值>
 - `GET /api/maps`：列出全部可用仓库地图。
 - `GET /api/paper/versions`：列出当前 Java 兼容表支持的 Paper 正式版本。
 - `POST /api/maps/generated`：创建不含世界文件的自然生成 Map 模板。
-- `POST /api/uploads/{upload_id}`：初始化或恢复分片上传会话。
+- `POST /api/uploads/{upload_id}`：初始化或恢复分片上传会话。新地图可传 `description`（可选字符串，最多 2000 个字符）；留空或省略表示无简介。
 - `PUT /api/uploads/{upload_id}/{kind}/{index}`：上传带 SHA-256 的单个分片。
 - `POST /api/uploads/{upload_id}/complete`：校验全部分片并创建 Map。
 - `DELETE /api/uploads/{upload_id}`：取消上传并清理会话。

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from mc_manager.errors import ConflictError, NotFoundError, ValidationError
+from mc_manager.services.maps import MAX_MAP_DESCRIPTION_LENGTH
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,7 @@ class UploadCompletion:
 class ChunkedUploadStore:
     METADATA_DEFAULTS: ClassVar[dict[str, object]] = {
         "name": "",
+        "description": "",
         "replace_map_id": None,
         "keep_resource_pack": True,
         "resource_pack_size": 0,
@@ -47,6 +49,7 @@ class ChunkedUploadStore:
     }
     STRING_LIMITS: ClassVar[dict[str, int]] = {
         "name": 255,
+        "description": MAX_MAP_DESCRIPTION_LENGTH,
         "resource_pack_filename": 255,
         "resource_pack_prompt": 256,
         "mc_version": 32,
@@ -106,7 +109,8 @@ class ChunkedUploadStore:
             self._lock(normalized, "session", fcntl.LOCK_SH),
         ):
             if directory.is_dir():
-                if self._read_metadata(directory) != canonical:
+                stored = {**self.METADATA_DEFAULTS, **self._read_metadata(directory)}
+                if stored != canonical:
                     raise ConflictError(
                         "upload_id_reused", "上传标识已用于其他文件"
                     )

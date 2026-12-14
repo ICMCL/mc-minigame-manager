@@ -945,8 +945,10 @@ def test_map_upload_requires_manual_version_only_when_detection_fails(
     assert upload.json()["error"]["code"] == "mc_version_required"
 
 
+@pytest.mark.parametrize("description", ["", "  双人跑酷\n轮流接力  "])
 def test_chunked_upload_is_verified_completed_and_retried(
     app_client: tuple[TestClient, Worker, FakeRuntime],
+    description: str,
 ) -> None:
     client, _worker, _runtime = app_client
     archive = make_versioned_map_zip("1.20.4")
@@ -955,6 +957,7 @@ def test_chunked_upload_is_verified_completed_and_retried(
         "map_size": len(archive),
         "resource_pack_size": 0,
         "name": "Chunked map",
+        "description": description,
         "paper_build": "497",
     }
     created = client.post(f"/api/uploads/{upload_id}", json=metadata)
@@ -983,6 +986,21 @@ def test_chunked_upload_is_verified_completed_and_retried(
     assert first.json() == second.json()
     assert first.json()["mc_version"] == "1.20.4"
     assert recreated.json()["completed"] is True
+    saved = client.get(f"/api/maps/{first.json()['map_id']}")
+    assert saved.json()["description"] == (description.strip() or None)
+
+
+@pytest.mark.parametrize("description", [42, "图" * 2001])
+def test_chunked_upload_rejects_invalid_description(
+    app_client: tuple[TestClient, Worker, FakeRuntime], description: object
+) -> None:
+    client, _worker, _runtime = app_client
+    response = client.post(
+        "/api/uploads/a850d3d9-c305-438a-b81d-43fcfafad85e",
+        json={"map_size": 1, "name": "Test", "description": description},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "upload_metadata_invalid"
 
 
 def test_chunked_complete_is_idempotent_if_result_write_crashes(
